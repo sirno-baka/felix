@@ -32,3 +32,5 @@ fatfs = { git = "https://github.com/rafalh/rust-fatfs", default-features = false
 [[bin]]
 name = "felix-kernel"
 test = false
+[features]
+memory-selftest = []

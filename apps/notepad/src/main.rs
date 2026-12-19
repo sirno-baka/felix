@@ -16,7 +16,7 @@ pub extern "C" fn main() -> i32 {
     let args = Args::parse();
     let initial_path = args.get(0).unwrap_or(UNTITLED_PATH);
 
-    let mut win = Window::create(12, 12, WINDOW_W, WINDOW_H, "Felix Notepad").unwrap();
+    let mut win = Window::create(12, 12, WINDOW_W, WINDOW_H, "Popug OS Notepad").unwrap();
     let mut ui = Ui::with_size(WINDOW_W, WINDOW_H);
     let root = ui.root();
 

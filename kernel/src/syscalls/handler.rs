@@ -46,8 +46,7 @@ unsafe fn prepare_network_wait(
 ) {
     if !matches!(
         reason,
-        crate::multitasking::task::WaitReason::Socket
-            | crate::multitasking::task::WaitReason::Poll
+        crate::multitasking::task::WaitReason::Socket | crate::multitasking::task::WaitReason::Poll
     ) {
         return;
     }
@@ -285,6 +284,10 @@ fn syscall_handler_locked(esp: u32) -> u32 {
     if syscall_num == crate::syscalls::SYS_THREAD_EXIT {
         return sys_thread_exit(thread_slot, esp, state.ebx);
     }
+    if syscall_num == crate::syscalls::SYS_FORK {
+        state.eax=sys_fork(current_slot,thread_slot,state) as u32;
+        return esp;
+    }
     if syscall_num == crate::syscalls::SYS_SCHED_YIELD {
         state.eax = 0;
         return unsafe { TASK_MANAGER.schedule(esp as *mut CPUState) as u32 };
@@ -369,7 +372,7 @@ fn syscall_handler_locked(esp: u32) -> u32 {
     let ret = match syscall_num {
         // === File descriptors ===
         crate::syscalls::SYS_OPEN => {
-            sys_open(current_slot, state.ebx as *const u8, state.ecx as usize)
+            sys_open(current_slot, state.ebx as *const u8, state.ecx as usize, state.edx)
         }
         crate::syscalls::SYS_READ => sys_read(
             current_slot,
@@ -384,6 +387,10 @@ fn syscall_handler_locked(esp: u32) -> u32 {
             state.edx as usize,
         ),
         crate::syscalls::SYS_CLOSE => sys_close(current_slot, state.ebx as usize),
+        crate::syscalls::SYS_FTRUNCATE => {
+            sys_ftruncate(current_slot, state.ebx as usize, state.ecx as u64)
+        }
+        crate::syscalls::SYS_FSYNC => sys_fsync(current_slot, state.ebx as usize),
         crate::syscalls::SYS_LSEEK => sys_lseek(
             current_slot,
             state.ebx as usize,
@@ -402,6 +409,12 @@ fn syscall_handler_locked(esp: u32) -> u32 {
             state.ebp,
         ),
         crate::syscalls::SYS_MUNMAP => sys_munmap(current_slot, state.ebx, state.ecx as usize),
+        crate::syscalls::SYS_MPROTECT => {
+            sys_mprotect(current_slot, state.ebx, state.ecx as usize, state.edx)
+        }
+        crate::syscalls::SYS_MSYNC => {
+            sys_msync(current_slot, state.ebx, state.ecx as usize, state.edx)
+        }
         crate::syscalls::SYS_IOCTL => {
             sys_ioctl(current_slot, state.ebx as usize, state.ecx, state.edx)
         }
@@ -421,8 +434,13 @@ fn syscall_handler_locked(esp: u32) -> u32 {
         ),
 
         // === Filesystem / process ===
-        crate::syscalls::SYS_MKDIR => sys_mkdir(current_slot, state.ebx as *const u8),
+        crate::syscalls::SYS_MKDIR => sys_mkdir(current_slot, state.ebx as *const u8, state.ecx),
         crate::syscalls::SYS_RMDIR => sys_rmdir(current_slot, state.ebx as *const u8),
+        crate::syscalls::SYS_CHMOD => sys_chmod(current_slot, state.ebx as *const u8, state.ecx),
+        crate::syscalls::SYS_FCHMOD => sys_fchmod(current_slot, state.ebx as usize, state.ecx),
+        crate::syscalls::SYS_CHOWN => sys_chown(current_slot, state.ebx as *const u8, state.ecx, state.edx),
+        crate::syscalls::SYS_FCHOWN => sys_fchown(current_slot, state.ebx as usize, state.ecx, state.edx),
+        crate::syscalls::SYS_UMASK => sys_umask(current_slot, state.ebx),
         crate::syscalls::SYS_UNLINK => sys_unlink(current_slot, state.ebx as *const u8),
         crate::syscalls::SYS_RENAME => {
             sys_rename(current_slot, state.ebx as *const u8, state.ecx as *const u8)
@@ -533,6 +551,8 @@ fn syscall_handler_locked(esp: u32) -> u32 {
             state.ecx as *const SigActionUser,
             state.edx as *mut SigActionUser,
         ),
+        crate::syscalls::SYS_SIGPENDING => sys_sigpending(current_slot,state.ebx as *mut u32),
+        crate::syscalls::SYS_RT_SIGPROCMASK => sys_sigprocmask(current_slot,state.ebx as i32,state.ecx as *const u32,state.edx as *mut u32,state.esi as usize),
         crate::syscalls::SYS_PIPE => sys_pipe(current_slot, state.ebx as *mut u32),
         crate::syscalls::SYS_OPENPTY => sys_openpty(current_slot, state.ebx as *mut u32),
         crate::syscalls::SYS_DUP2 => sys_dup2(current_slot, state.ebx as usize, state.ecx as usize),
@@ -731,6 +751,13 @@ fn syscall_handler_locked(esp: u32) -> u32 {
             state.ecx as u16,
             state.edx as u8,
         ),
+        crate::syscalls::SYS_SOCKETPAIR => sys_socketpair(
+            current_slot,
+            state.ebx as u16,
+            state.ecx as u16,
+            state.edx as u8,
+            state.esi as *mut i32,
+        ),
         crate::syscalls::SYS_BIND => sys_bind(
             current_slot,
             state.ebx as usize,
@@ -752,6 +779,12 @@ fn syscall_handler_locked(esp: u32) -> u32 {
             state.ebx as usize,
             state.ecx as *const u8,
             state.edx as usize,
+        ),
+        crate::syscalls::SYS_GETSOCKOPT => sys_getsockopt(
+            current_slot,state.ebx as usize,state.ecx as i32,state.edx as i32,state.esi as *mut i32,state.edi as *mut u32,
+        ),
+        crate::syscalls::SYS_SETSOCKOPT => sys_setsockopt(
+            current_slot,state.ebx as usize,state.ecx as i32,state.edx as i32,state.esi as *const i32,state.edi as usize,
         ),
         crate::syscalls::SYS_GETSOCKNAME => sys_getsockname(
             current_slot,
@@ -795,9 +828,13 @@ fn syscall_handler_locked(esp: u32) -> u32 {
             // the whole int 0x80 made mouse/keyboard IRQ latency track video
             // frame time. While interrupted in ring0 timer_may_schedule()
             // refuses task switches, so the current user CR3 remains stable.
-            unsafe { asm!("sti"); }
+            unsafe {
+                asm!("sti");
+            }
             let ret = sys_wm_flip(state.ebx, state.ecx as *const u8, state.edx as usize);
-            unsafe { asm!("cli"); }
+            unsafe {
+                asm!("cli");
+            }
             ret
         }
         crate::syscalls::SYS_WM_FOCUS => sys_wm_focus(state.ebx),
@@ -825,14 +862,18 @@ fn syscall_handler_locked(esp: u32) -> u32 {
             // timer_may_schedule() refuses task switches while the interrupted
             // context is ring0, so this syscall keeps its kernel continuation and
             // CR3 while timer/device IRQs are allowed to run.
-            unsafe { asm!("sti"); }
+            unsafe {
+                asm!("sti");
+            }
             let ret = sys_wm_present_shared(
                 current_slot,
                 state.ebx,
                 state.ecx as usize,
                 state.edx as *const crate::drivers::wm::WmDirtyRect,
             );
-            unsafe { asm!("cli"); }
+            unsafe {
+                asm!("cli");
+            }
             ret
         }
 
@@ -960,6 +1001,7 @@ const EPERM: usize = (-1isize) as usize;
 const ENOENT: usize = (-2isize) as usize;
 const ESRCH: usize = (-3isize) as usize;
 const ENXIO: usize = (-6isize) as usize;
+const EIO: usize = (-5isize) as usize;
 const EBADF: usize = (-9isize) as usize;
 const EAGAIN: usize = (-11isize) as usize;
 const ENOMEM: usize = (-12isize) as usize;
@@ -973,6 +1015,7 @@ const ENOTTY: usize = (-25isize) as usize;
 const EPIPE: usize = (-32isize) as usize;
 const ENOSYS: usize = (-38isize) as usize;
 const EOPNOTSUPP: usize = (-95isize) as usize;
+const EAFNOSUPPORT: usize = (-97isize) as usize;
 const ECONNREFUSED: usize = (-111isize) as usize;
 const ETIMEDOUT: usize = (-110isize) as usize;
 const EINPROGRESS: usize = (-115isize) as usize;
@@ -1155,7 +1198,7 @@ fn copy_cstr_from_user(ptr: *const u8) -> alloc::string::String {
     alloc::string::String::from_utf8_lossy(&buf).into_owned()
 }
 
-pub fn sys_open(current_slot: usize, path_ptr: *const u8, flags: usize) -> usize {
+pub fn sys_open(current_slot: usize, path_ptr: *const u8, flags: usize, create_mode: u32) -> usize {
     let raw_path = copy_cstr_from_user(path_ptr);
     if raw_path.is_empty() {
         println!("[open] empty path ptr={:p}", path_ptr);
@@ -1243,6 +1286,7 @@ pub fn sys_open(current_slot: usize, path_ptr: *const u8, flags: usize) -> usize
     };
 
     let mut inode = VFS.get().resolve_path(path);
+    let mut created = false;
 
     if inode.is_none() {
         if flags & O_CREAT != 0 {
@@ -1250,6 +1294,7 @@ pub fn sys_open(current_slot: usize, path_ptr: *const u8, flags: usize) -> usize
                 return ENOENT;
             }
             inode = VFS.get().resolve_path(path);
+            created = true;
         }
     } else if flags & O_TRUNC != 0 && (acc == O_WRONLY || acc == O_RDWR) {
         let _ = VFS.get().create_file(path, &[]);
@@ -1259,6 +1304,10 @@ pub fn sys_open(current_slot: usize, path_ptr: *const u8, flags: usize) -> usize
     let Some(inode) = inode else {
         return ENOENT;
     };
+    if created {
+        let mask = unsafe { TASK_MANAGER.tasks[current_slot].as_ref().map_or(0o022, |t| t.file_umask) };
+        if !VFS.get().chmod_inode(inode, create_mode & !mask & 0o7777) { return EIO; }
+    }
 
     let offset = if flags & O_APPEND != 0 {
         VFS.get()
@@ -1438,13 +1487,16 @@ pub fn sys_mmap2(
     current_slot: usize,
     addr: u32,
     len: usize,
-    _prot: u32,
+    prot: u32,
     flags: u32,
     fd: i32,
     pgoff: u32,
 ) -> usize {
     if len == 0 {
         return EINVAL;
+    }
+    if prot & !0x7 != 0 || prot == 0 {
+        return EOPNOTSUPP;
     }
     // Cap single mapping at 64 MiB
     if len > 64 * 1024 * 1024 {
@@ -1484,10 +1536,10 @@ pub fn sys_mmap2(
             // Hint — we honour it if non-zero and not FIXED (simple)
             addr & !(page_size - 1)
         } else {
-            // First-fit reuse of page-aligned holes returned by munmap. Rust's
-            // PopugOS allocator uses mmap per allocation, so a pure bump VA
-            // allocator would otherwise exhaust address space in long-running
-            // Tokio/Mio workloads even after physical pages are recycled.
+            // First-fit reuse of page-aligned holes returned by munmap. The
+            // userspace runtime maps and releases heap arenas. A pure bump VA
+            // allocator would exhaust address space in long-running workloads
+            // even after physical pages are recycled.
             let mut reused = None;
             for i in 0..task.mmap_free.len() {
                 let (hole_start, hole_len) = task.mmap_free[i];
@@ -1592,6 +1644,9 @@ pub fn sys_mmap2(
                     PTEFlags::new().present().writable().user().dirty(),
                     &mut alloc_pt,
                 );
+                if prot & 0x2 == 0 {
+                    task.pd_mut().set_user_page_writable(p, false);
+                }
                 p += page_size;
                 off += PAGE_SIZE as u64;
             }
@@ -1629,8 +1684,68 @@ pub fn sys_mmap2(
             }
         }
 
+        if prot & 0x2 == 0 {
+            let mut p = va;
+            while p < end {
+                task.pd_mut().set_user_page_writable(p, false);
+                p += page_size;
+            }
+        }
+
         va as usize
     }
+}
+
+pub fn sys_mprotect(current_slot: usize, addr: u32, len: usize, prot: u32) -> usize {
+    if len == 0 || addr & (PAGE_SIZE as u32 - 1) != 0 || prot & !0x7 != 0 {
+        return EINVAL;
+    }
+    // x86 without NX can enforce read-only versus writable. PROT_NONE cannot
+    // be represented safely yet, so reject it instead of silently granting access.
+    if prot == 0 {
+        return EOPNOTSUPP;
+    }
+    let page_size = PAGE_SIZE as u32;
+    let Some(end) = addr.checked_add((len as u32).saturating_add(page_size - 1) & !(page_size - 1)) else {
+        return EINVAL;
+    };
+    if end > KERNEL_MMIO_BASE || addr >= end {
+        return EINVAL;
+    }
+    unsafe {
+        let Some(task) = TASK_MANAGER.tasks.get_mut(current_slot).and_then(Option::as_mut) else {
+            return ESRCH;
+        };
+        let mut page=addr;
+        while page<end {
+            if task.pd().translate(page).is_none(){return ENOMEM;}
+            page+=page_size;
+        }
+        page=addr;
+        while page<end {
+            task.pd_mut().set_user_page_writable(page,prot&0x2!=0);
+            let _=crate::smp::shootdown_tlb(task.page_dir_phys,page);
+            page+=page_size;
+        }
+    }
+    0
+}
+
+pub fn sys_msync(current_slot: usize, addr: u32, len: usize, flags: u32) -> usize {
+    const MS_ASYNC:u32=1;const MS_INVALIDATE:u32=2;const MS_SYNC:u32=4;
+    if len==0 || addr&(PAGE_SIZE as u32-1)!=0 || flags&!(MS_ASYNC|MS_INVALIDATE|MS_SYNC)!=0 || flags&(MS_ASYNC|MS_SYNC)==0 || flags&(MS_ASYNC|MS_SYNC)==(MS_ASYNC|MS_SYNC){return EINVAL;}
+    let page_size=PAGE_SIZE as u32;
+    let Some(end)=addr.checked_add((len as u32).saturating_add(page_size-1)&!(page_size-1)) else{return EINVAL;};
+    unsafe {
+        let Some(task)=TASK_MANAGER.tasks.get(current_slot).and_then(Option::as_ref) else{return ESRCH;};
+        let mut page=addr;
+        while page<end {
+            let Some(phys)=task.pd().translate(page) else{return ENOMEM;};
+            if flags&MS_SYNC!=0 {crate::memory::shared::sync_shared_frame(phys>>12);}
+            page+=page_size;
+        }
+    }
+    0
 }
 
 pub fn sys_munmap(current_slot: usize, addr: u32, len: usize) -> usize {
@@ -1640,9 +1755,7 @@ pub fn sys_munmap(current_slot: usize, addr: u32, len: usize) -> usize {
     let page_size = PAGE_SIZE as u32;
     let start = addr & !(page_size - 1);
     let end = (addr.saturating_add(len as u32) + page_size - 1) & !(page_size - 1);
-    if start >= crate::drivers::wm::WM_SHARED_BASE
-        || end > crate::drivers::wm::WM_SHARED_BASE
-    {
+    if start >= crate::drivers::wm::WM_SHARED_BASE || end > crate::drivers::wm::WM_SHARED_BASE {
         return EINVAL;
     }
     unsafe {
@@ -1906,6 +2019,9 @@ pub fn sys_fstat64(current_slot: usize, fd: usize, st_ptr: *mut Stat64) -> usize
                 Some(FileDescriptor::Pipe { pipe_id, .. }) => {
                     synthetic_meta(pipe_id as u32, 0o010600)
                 }
+                Some(FileDescriptor::UnixSocket { read_pipe, .. }) => {
+                    synthetic_meta(read_pipe as u32, 0o140600)
+                }
                 Some(FileDescriptor::Socket { socket_id }) => {
                     synthetic_meta(socket_id as u32, 0o140600)
                 }
@@ -2045,12 +2161,22 @@ pub fn sys_read(current_slot: usize, fd: usize, buf_ptr: *mut u8, count: usize) 
                         result
                     };
                 }
+                Some(FileDescriptor::UnixSocket { read_pipe, .. }) => {
+                    let result = pipe::pipe_try_read(read_pipe, buf_ptr, count);
+                    return if result == usize::MAX {
+                        if current.fd_table.is_nonblock(fd) { EAGAIN } else { BLOCK_AND_RESTART }
+                    } else { result };
+                }
                 Some(FileDescriptor::Pty { pty_id, side }) => {
                     let nonblock = current.fd_table.is_nonblock(fd);
                     let out = core::slice::from_raw_parts_mut(buf_ptr, count);
                     let result = crate::tty::read(current_slot, pty_id, side, out, nonblock);
                     return if result == crate::tty::WOULD_BLOCK {
-                        if nonblock { usize::MAX } else { BLOCK_AND_RESTART }
+                        if nonblock {
+                            usize::MAX
+                        } else {
+                            BLOCK_AND_RESTART
+                        }
                     } else {
                         result
                     };
@@ -2191,11 +2317,21 @@ pub fn sys_write(current_slot: usize, fd: usize, buf_ptr: *const u8, count: usiz
                         result
                     };
                 }
+                Some(FileDescriptor::UnixSocket { write_pipe, .. }) => {
+                    let result = pipe::pipe_try_write(write_pipe, buf_ptr, count);
+                    return if result == usize::MAX {
+                        if current.fd_table.is_nonblock(fd) { EAGAIN } else { BLOCK_AND_RESTART }
+                    } else if result == 0 { EPIPE } else { result };
+                }
                 Some(FileDescriptor::Pty { pty_id, side }) => {
                     let nonblock = current.fd_table.is_nonblock(fd);
                     let result = crate::tty::write(current_slot, pty_id, side, buf, nonblock);
                     return if result == crate::tty::WOULD_BLOCK {
-                        if nonblock { usize::MAX } else { BLOCK_AND_RESTART }
+                        if nonblock {
+                            usize::MAX
+                        } else {
+                            BLOCK_AND_RESTART
+                        }
                     } else {
                         result
                     };
@@ -2273,6 +2409,10 @@ fn close_descriptor(closed: ClosedFileDescriptor) {
             PipeEnd::Read => pipe::pipe_close_reader(pipe_id),
             PipeEnd::Write => pipe::pipe_close_writer(pipe_id),
         },
+        FileDescriptor::UnixSocket { read_pipe, write_pipe } => {
+            pipe::pipe_close_reader(read_pipe);
+            pipe::pipe_close_writer(write_pipe);
+        }
         FileDescriptor::Pty { pty_id, side } => {
             crate::tty::close_ref(pty_id, side);
         }
@@ -2290,6 +2430,27 @@ pub fn sys_close(current_slot: usize, fd: usize) -> usize {
         }
     }
     usize::MAX
+}
+
+pub fn sys_ftruncate(current_slot: usize, fd: usize, length: u64) -> usize {
+    let inode = unsafe {
+        let Some(task)=TASK_MANAGER.tasks.get(current_slot).and_then(Option::as_ref) else{return ESRCH;};
+        match task.fd_table.get(fd) {
+            Some(FileDescriptor::File{inode,mode:FileMode::WriteOnly|FileMode::ReadWrite,..})=>*inode,
+            Some(FileDescriptor::File{..})=>return EINVAL,
+            Some(_)=>return EINVAL,
+            None=>return EBADF,
+        }
+    };
+    if VFS.get().truncate(inode,length){0}else{EINVAL}
+}
+
+pub fn sys_fsync(current_slot: usize, fd: usize) -> usize {
+    let inode=unsafe {
+        let Some(task)=TASK_MANAGER.tasks.get(current_slot).and_then(Option::as_ref) else{return ESRCH;};
+        match task.fd_table.get(fd){Some(FileDescriptor::File{inode,..})=>*inode,Some(_)=>return EINVAL,None=>return EBADF}
+    };
+    if VFS.get().sync(inode){0}else{EIO}
 }
 
 pub fn sys_openpty(current_slot: usize, fds: *mut u32) -> usize {
@@ -2390,15 +2551,25 @@ pub fn sys_dup2(current_slot: usize, oldfd: usize, newfd: usize) -> usize {
 
 // ====================== FILESYSTEM OPERATIONS ======================
 
-pub fn sys_mkdir(current_slot: usize, path_ptr: *const u8) -> usize {
+pub fn sys_mkdir(current_slot: usize, path_ptr: *const u8, mode: u32) -> usize {
     let raw = copy_cstr_from_user(path_ptr);
     if raw.is_empty() {
         return EINVAL;
     }
     let path = resolve_task_path(current_slot, &raw);
-    let success = VFS.get().mkdir(&path);
-    if success { 0 } else { usize::MAX }
+    if !VFS.get().mkdir(&path) { return usize::MAX; }
+    let Some(inode)=VFS.get().resolve_path(&path) else{return EIO;};
+    let mask=unsafe{TASK_MANAGER.tasks[current_slot].as_ref().map_or(0o022,|t|t.file_umask)};
+    if VFS.get().chmod_inode(inode,mode&!mask&0o7777){0}else{EIO}
 }
+
+fn fd_inode(current_slot:usize,fd:usize)->Result<u32,usize>{unsafe{TASK_MANAGER.tasks.get(current_slot).and_then(Option::as_ref).and_then(|t|t.fd_table.get(fd)).and_then(|d|match d{FileDescriptor::File{inode,..}|FileDescriptor::Device{inode,..}=>Some(*inode),_=>None}).ok_or(EBADF)}}
+pub fn sys_chmod(current_slot:usize,path:*const u8,mode:u32)->usize{if mode&!0o7777!=0{return EINVAL;}let raw=copy_cstr_from_user(path);if raw.is_empty(){return EINVAL;}let path=resolve_task_path(current_slot,&raw);let Some(inode)=VFS.get().resolve_path(&path)else{return ENOENT;};if VFS.get().chmod_inode(inode,mode){0}else{EOPNOTSUPP}}
+pub fn sys_fchmod(current_slot:usize,fd:usize,mode:u32)->usize{if mode&!0o7777!=0{return EINVAL;}let Ok(inode)=fd_inode(current_slot,fd)else{return EBADF;};if VFS.get().chmod_inode(inode,mode){0}else{EOPNOTSUPP}}
+fn chown_inode(inode:u32,uid:u32,gid:u32)->usize{let Some(meta)=VFS.get().metadata_inode(inode)else{return ENOENT;};let uid=if uid==u32::MAX||uid==u16::MAX as u32{meta.uid}else{uid};let gid=if gid==u32::MAX||gid==u16::MAX as u32{meta.gid}else{gid};if VFS.get().chown_inode(inode,uid,gid){0}else{EOPNOTSUPP}}
+pub fn sys_chown(current_slot:usize,path:*const u8,uid:u32,gid:u32)->usize{let raw=copy_cstr_from_user(path);if raw.is_empty(){return EINVAL;}let path=resolve_task_path(current_slot,&raw);let Some(inode)=VFS.get().resolve_path(&path)else{return ENOENT;};chown_inode(inode,uid,gid)}
+pub fn sys_fchown(current_slot:usize,fd:usize,uid:u32,gid:u32)->usize{let Ok(inode)=fd_inode(current_slot,fd)else{return EBADF;};chown_inode(inode,uid,gid)}
+pub fn sys_umask(current_slot:usize,mask:u32)->usize{unsafe{let Some(task)=TASK_MANAGER.tasks.get_mut(current_slot).and_then(Option::as_mut)else{return ESRCH;};let old=task.file_umask;task.file_umask=mask&0o777;old as usize}}
 
 pub fn sys_rmdir(current_slot: usize, path_ptr: *const u8) -> usize {
     let raw = copy_cstr_from_user(path_ptr);
@@ -2806,9 +2977,7 @@ fn sys_futex(
 
     match cmd {
         FUTEX_WAIT => {
-            let current = unsafe {
-                (&*(uaddr as *const AtomicU32)).load(Ordering::SeqCst)
-            };
+            let current = unsafe { (&*(uaddr as *const AtomicU32)).load(Ordering::SeqCst) };
             if current != val {
                 state.eax = EAGAIN as u32;
                 return esp;
@@ -2840,7 +3009,8 @@ fn sys_futex(
                     if woken >= val {
                         break;
                     }
-                    if task.state == TaskState::Blocked(crate::multitasking::task::WaitReason::Futex)
+                    if task.state
+                        == TaskState::Blocked(crate::multitasking::task::WaitReason::Futex)
                         && task.futex_key == key
                     {
                         task.futex_key = 0;
@@ -3188,6 +3358,31 @@ pub fn sys_thread_create(leader_slot: usize, entry: u32, arg: u32) -> usize {
     }
 }
 
+/// Eager-copy fork. MAP_SHARED pages retain their cache frame; all other user
+/// pages receive private physical copies. This avoids COW fault complexity and
+/// is suitable for the small processes Popug OS currently targets.
+pub fn sys_fork(leader_slot:usize,thread_slot:usize,state:&CPUState)->usize{
+    unsafe{
+        if leader_slot==0||thread_slot!=leader_slot||TASK_MANAGER.live_thread_count(leader_slot)!=1{return EAGAIN;}
+        let slot_i8=TASK_MANAGER.get_free_slot();if slot_i8<0{return EAGAIN;}let slot=slot_i8 as usize;
+        let pid=TASK_MANAGER.alloc_pid();let Some(parent)=TASK_MANAGER.tasks[leader_slot].as_ref()else{return ESRCH;};
+        let parent_pd=parent.page_dir;let parent_pid=parent.pid;let ppid=parent.pid;let pgid=parent.pgid;let sid=parent.sid;let cwd=parent.cwd.clone();let tty=parent.tty_id;let pty=parent.pty_id;let heap=parent.heap_next;let mmap_next=parent.mmap_next;let mmap_free=parent.mmap_free.clone();let fds=parent.fd_table.clone();let name=parent.name;let pending=parent.pending_signals;let blocked=parent.blocked_signals;let handlers=parent.signal_handlers;let file_umask=parent.file_umask;
+        let mut child=Task::new();let child_pd_phys=child.page_dir_phys;copy_kernel_mappings(child.pd_mut(),child_pd_phys);
+        for pd_index in 0..768usize{
+            let pde=(*parent_pd).entries[pd_index];if pde&PDEFlags::PRESENT==0||pde&PDEFlags::DIR_PAGE_SIZE!=0||pde&PDEFlags::USER==0{continue;}
+            let table=PageDirectory::pt_from_pde(pde);
+            for pt_index in 0..1024usize{
+                let raw=(*table)[pt_index];if raw&PTEFlags::PRESENT==0||raw&PTEFlags::USER==0{continue;}let source_frame=(raw&0xfffff000)>>12;
+                let frame=if crate::memory::shared::clone_shared_frame(source_frame){source_frame}else{let new_frame=PAGING.lock().alloc_frame();core::ptr::copy_nonoverlapping(crate::memory::paging::phys_to_virt(source_frame<<12)as*const u8,crate::memory::paging::phys_to_virt(new_frame<<12)as*mut u8,PAGE_SIZE);new_frame};
+                let va=((pd_index as u32)<<22)|((pt_index as u32)<<12);child.pd_mut().map_raw_user_page(va,frame,raw);let _=child.page_refcounts.inc(va);
+            }
+        }
+        child.init(state.eip,state.esp,heap);* (child.cpu_state_ptr as *mut CPUState)=*state;(*(child.cpu_state_ptr as *mut CPUState)).eax=0;
+        child.running=true;child.state=TaskState::Runnable;child.pid=pid;child.tid=pid;child.leader_slot=slot as i8;child.ppid=ppid;child.pgid=pgid;child.sid=sid;child.parent=leader_slot as i8;child.cwd=cwd;child.tty_id=tty;child.pty_id=pty;child.heap_next=heap;child.mmap_next=mmap_next;child.mmap_free=mmap_free;child.fd_table=fds;child.name=name;child.pending_signals=pending;child.blocked_signals=blocked;child.signal_handlers=handlers;child.file_umask=file_umask;
+        TASK_MANAGER.tasks[slot]=Some(child);TASK_MANAGER.task_count+=1;crate::debugln!("[fork] parent={} child={} slot={}",parent_pid,pid,slot);pid as usize
+    }
+}
+
 pub fn sys_thread_join(
     leader_slot: usize,
     caller_slot: usize,
@@ -3387,7 +3582,8 @@ pub fn sys_sigaction(
     }
     let idx = (sig - 1) as usize;
     unsafe {
-        if let Some(ref mut t) = TASK_MANAGER.tasks[current_slot] {
+        let leader=TASK_MANAGER.process_slot(current_slot);
+        if let Some(ref mut t) = TASK_MANAGER.tasks[leader] {
             if !oldact.is_null() {
                 *oldact = SigActionUser {
                     sa_handler: t.signal_handlers[idx],
@@ -3403,6 +3599,12 @@ pub fn sys_sigaction(
     }
     usize::MAX
 }
+
+pub fn sys_sigprocmask(current_slot:usize,how:i32,set:*const u32,old:*mut u32,size:usize)->usize{
+    if size!=core::mem::size_of::<u32>(){return EINVAL;}
+    unsafe{let leader=TASK_MANAGER.process_slot(current_slot);let Some(task)=TASK_MANAGER.tasks.get_mut(leader).and_then(Option::as_mut)else{return ESRCH;};if !old.is_null(){*old=task.blocked_signals;}if !set.is_null(){let mut mask=*set;mask&=!(crate::signal::sigbit(crate::signal::SIGKILL)|crate::signal::sigbit(crate::signal::SIGSTOP));task.blocked_signals=match how{0=>mask,1=>task.blocked_signals|mask,2=>task.blocked_signals&!mask,_=>return EINVAL};}0}
+}
+pub fn sys_sigpending(current_slot:usize,out:*mut u32)->usize{if out.is_null(){return EFAULT;}unsafe{let leader=TASK_MANAGER.process_slot(current_slot);let Some(task)=TASK_MANAGER.tasks.get(leader).and_then(Option::as_ref)else{return ESRCH;};*out=task.pending_signals&task.blocked_signals;0}}
 
 /// waitpid-like syscall that returns the child's actual exit status through
 /// `status_ptr`. The child is reaped only when an exit is observed.
@@ -3640,7 +3842,9 @@ pub fn sys_fcntl(current_slot: usize, fd: usize, cmd: u32, arg: u32) -> usize {
                             ..
                         })
                         | Some(FileDescriptor::ConsoleOut) => O_WRONLY as u32,
-                        Some(FileDescriptor::Pty { .. }) | Some(FileDescriptor::Socket { .. }) => {
+                        Some(FileDescriptor::Pty { .. })
+                        | Some(FileDescriptor::Socket { .. })
+                        | Some(FileDescriptor::UnixSocket { .. }) => {
                             O_RDWR as u32
                         }
                         None => return EBADF,
@@ -3741,6 +3945,12 @@ fn fd_poll_revents(current_slot: usize, fd: i32, events: i16) -> i16 {
                 }
                 rev
             }
+            Some(FileDescriptor::UnixSocket { read_pipe, write_pipe }) => {
+                let mut rev = 0i16;
+                if events & POLLIN != 0 && pipe::pipe_readable(read_pipe) { rev |= POLLIN; }
+                if events & POLLOUT != 0 && pipe::pipe_writable(write_pipe) { rev |= POLLOUT; }
+                rev
+            }
             Some(FileDescriptor::Pty { pty_id, side }) => {
                 let mut rev = 0i16;
                 if events & POLLIN != 0 && crate::tty::readable(pty_id, side) {
@@ -3777,9 +3987,11 @@ fn fd_poll_revents(current_slot: usize, fd: i32, events: i16) -> i16 {
                 rev
             }
             Some(FileDescriptor::Socket { socket_id }) => {
-                let logical_state = SOCKET_TABLE
+                let logical = SOCKET_TABLE
                     .try_lock()
-                    .and_then(|table| table.get(socket_id).map(|s| s.state));
+                    .and_then(|table| table.get(socket_id).map(|s| (s.state, s.read_shutdown)));
+                let logical_state = logical.map(|(state, _)| state);
+                let read_shutdown = logical.is_some_and(|(_, shutdown)| shutdown);
                 let mut rev = 0i16;
                 if let Some(stack_guard) = crate::net::stack::NET_STACK.try_lock() {
                     if let Some(ref stack) = *stack_guard {
@@ -3805,15 +4017,15 @@ fn fd_poll_revents(current_slot: usize, fd: i32, events: i16) -> i16 {
                                     {
                                         if let Some(mut table) = SOCKET_TABLE.try_lock() {
                                             if let Some(meta) = table.get_mut(socket_id) {
-                                                meta.local_addr = socket
-                                                    .local_endpoint()
-                                                    .and_then(endpoint_to_sockaddr);
+                                                meta.local_addr = socket.local_endpoint();
                                                 meta.state = SocketState::Connected;
                                             }
                                         }
                                     }
                                     if events & POLLIN != 0
-                                        && (socket.can_recv() || !socket.may_recv())
+                                        && (read_shutdown
+                                            || socket.can_recv()
+                                            || !socket.may_recv())
                                     {
                                         rev |= POLLIN;
                                     }
@@ -4229,6 +4441,8 @@ fn sys_execve_path(
         replacement.tty_id = old.tty_id;
         replacement.pty_id = old.pty_id;
         replacement.pending_signals = old.pending_signals;
+        replacement.blocked_signals = old.blocked_signals;
+        replacement.file_umask = old.file_umask;
         replacement.fd_table = old.fd_table;
 
         let new_esp = replacement.cpu_state_ptr;
@@ -4262,7 +4476,9 @@ fn sys_poweroff() -> ! {
     crate::io::outw(0x4004, 0x3400); // VirtualBox
 
     loop {
-        unsafe { asm!("hlt", options(nomem, nostack)); }
+        unsafe {
+            asm!("hlt", options(nomem, nostack));
+        }
     }
 }
 
@@ -4403,13 +4619,13 @@ fn sys_spawn_image(
     }
     let slot = slot_i8 as usize;
     let pid = unsafe { TASK_MANAGER.alloc_pid() };
-    let (ppid, inherited_pgid, inherited_sid, inherited_cwd, inherited_tty, inherited_pty) = unsafe {
+    let (ppid, inherited_pgid, inherited_sid, inherited_cwd, inherited_tty, inherited_pty, inherited_umask) = unsafe {
         TASK_MANAGER
             .tasks
             .get(parent_slot)
             .and_then(|t| t.as_ref())
-            .map(|p| (p.pid, p.pgid, p.sid, p.cwd.clone(), p.tty_id, p.pty_id))
-            .unwrap_or((0, pid, pid, "/".to_string(), -1, -1))
+            .map(|p| (p.pid, p.pgid, p.sid, p.cwd.clone(), p.tty_id, p.pty_id, p.file_umask))
+            .unwrap_or((0, pid, pid, "/".to_string(), -1, -1, 0o022))
     };
     let sid = if parent_slot == 0 || inherited_sid <= 0 {
         pid
@@ -4562,7 +4778,9 @@ fn sys_spawn_image(
             task.name[..n].copy_from_slice(&base[..n]);
         }
         task.pending_signals = 0;
+        task.blocked_signals = 0;
         task.signal_handlers = [0; 32];
+        task.file_umask = inherited_umask;
 
         trace_kernel_work(KernelWork::SpawnFds, 0);
         let mut fd_table = FileDescriptorTable::with_stdio();
@@ -4649,7 +4867,7 @@ use crate::utils::flags::{FlagOp, Flags};
 use crate::utils::rand_int;
 use smoltcp::socket::tcp::ConnectError;
 use smoltcp::socket::{tcp, udp};
-use smoltcp::wire::{IpAddress, IpEndpoint, IpListenEndpoint, Ipv4Address};
+use smoltcp::wire::{IpAddress, IpEndpoint, IpListenEndpoint, Ipv4Address, Ipv6Address};
 
 pub fn sys_socket(current_slot: usize, domain: u16, ty: u16, protocol: u8) -> usize {
     // socket(2) has no EAGAIN contract. A dedicated network worker can own the
@@ -4697,15 +4915,46 @@ pub fn sys_socket(current_slot: usize, domain: u16, ty: u16, protocol: u8) -> us
     usize::MAX
 }
 
+pub fn sys_socketpair(current_slot: usize, domain: u16, ty: u16, protocol: u8, out: *mut i32) -> usize {
+    if out.is_null() { return EFAULT; }
+    if domain != crate::net::types::AF_UNIX || ty != crate::net::types::SOCK_STREAM || protocol != 0 { return EOPNOTSUPP; }
+    let Some(a_to_b) = pipe::pipe_create() else { return ENOMEM; };
+    let Some(b_to_a) = pipe::pipe_create() else {
+        pipe::pipe_close_reader(a_to_b); pipe::pipe_close_writer(a_to_b); return ENOMEM;
+    };
+    unsafe {
+        let Some(task) = TASK_MANAGER.tasks.get_mut(current_slot).and_then(Option::as_mut) else { return ESRCH; };
+        let Some(a) = task.fd_table.alloc_fd() else { return ENOMEM; };
+        if !task.fd_table.insert(a, FileDescriptor::new_unix_socket(b_to_a, a_to_b)) { return ENOMEM; }
+        let Some(b) = task.fd_table.alloc_fd() else {
+            if let Some(closed) = task.fd_table.close(a) { close_descriptor(closed); }
+            pipe::pipe_close_writer(a_to_b); pipe::pipe_close_reader(b_to_a); return ENOMEM;
+        };
+        if !task.fd_table.insert(b, FileDescriptor::new_unix_socket(a_to_b, b_to_a)) { return ENOMEM; }
+        *out = a as i32; *out.add(1) = b as i32; 0
+    }
+}
+
+const SOL_SOCKET:i32=1;const SO_REUSEADDR:i32=2;const SO_TYPE:i32=3;const SO_ERROR:i32=4;const SO_KEEPALIVE:i32=9;
+fn socket_id_for_fd(current_slot:usize,fd:usize)->Result<usize,usize>{unsafe{TASK_MANAGER.tasks.get(current_slot).and_then(Option::as_ref).and_then(|t|t.fd_table.get(fd)).and_then(|d|match d{FileDescriptor::Socket{socket_id}=>Some(*socket_id),_=>None}).ok_or(EBADF)}}
+pub fn sys_getsockopt(current_slot:usize,fd:usize,level:i32,opt:i32,value:*mut i32,len:*mut u32)->usize{
+    if value.is_null()||len.is_null(){return EFAULT;}if level!=SOL_SOCKET{return EOPNOTSUPP;}let Ok(id)=socket_id_for_fd(current_slot,fd)else{return EBADF;};
+    unsafe{if *len<core::mem::size_of::<i32>()as u32{return EINVAL;}}
+    let mut table=SOCKET_TABLE.lock();let Some(socket)=table.get_mut(id)else{return EBADF;};
+    let result=match opt{SO_REUSEADDR=>socket.reuse_addr as i32,SO_TYPE=>socket.ty as i32,SO_ERROR=>{let e=socket.pending_error;socket.pending_error=0;e},SO_KEEPALIVE=>socket.keep_alive as i32,_=>return EOPNOTSUPP};
+    unsafe{*value=result;*len=core::mem::size_of::<i32>()as u32;}0
+}
+pub fn sys_setsockopt(current_slot:usize,fd:usize,level:i32,opt:i32,value:*const i32,len:usize)->usize{
+    if value.is_null(){return EFAULT;}if level!=SOL_SOCKET{return EOPNOTSUPP;}if len<core::mem::size_of::<i32>(){return EINVAL;}let Ok(id)=socket_id_for_fd(current_slot,fd)else{return EBADF;};let enabled=unsafe{*value!=0};
+    let mut table=SOCKET_TABLE.lock();let Some(socket)=table.get_mut(id)else{return EBADF;};match opt{SO_REUSEADDR=>socket.reuse_addr=enabled,SO_KEEPALIVE=>socket.keep_alive=enabled,_=>return EOPNOTSUPP};0
+}
+
 pub fn sys_bind(current_slot: usize, fd: usize, addr_ptr: *const u8, addrlen: usize) -> usize {
     println!(
         "current_slot: {}, fd: {} addr_ptr: {:x} addrlen: {}",
         current_slot, fd, addr_ptr as usize, addrlen
     );
-    if addrlen < core::mem::size_of::<SockAddrIn>() {
-        return usize::MAX;
-    }
-    let addr = unsafe { *(addr_ptr as *const SockAddrIn) };
+    let (endpoint, unspecified)=match read_socket_endpoint(addr_ptr,addrlen){Ok(v)=>v,Err(e)=>return e};
 
     let socket_id = unsafe {
         match TASK_MANAGER.tasks[current_slot]
@@ -4730,17 +4979,17 @@ pub fn sys_bind(current_slot: usize, fd: usize, addr_ptr: *const u8, addrlen: us
         None => return usize::MAX,
     };
 
-    let port = u16::from_be(addr.sin_port);
+    let port = endpoint.port;
 
     // smoltcp: 0.0.0.0 / UNSPECIFIED → addr: None (слушать на всех адресах).
     // Если передать IpEndpoint{0.0.0.0, port}, стек биндится
     // только на нулевой адрес и отвечает ICMP port unreachable
     // на пакеты к 10.0.2.15 — как в твоём pcap.
-    let listen = if addr.sin_addr.s_addr == 0 {
+    let listen = if unspecified {
         IpListenEndpoint { addr: None, port }
     } else {
         IpListenEndpoint {
-            addr: Some(IpAddress::Ipv4(Ipv4Addr::from_bits(addr.sin_addr.s_addr))),
+            addr: Some(endpoint.addr),
             port,
         }
     };
@@ -4766,7 +5015,7 @@ pub fn sys_bind(current_slot: usize, fd: usize, addr_ptr: *const u8, addrlen: us
     if result.is_ok() {
         let mut table = SOCKET_TABLE.lock();
         if let Some(sock) = table.get_mut(socket_id) {
-            sock.local_addr = Some(addr);
+            sock.local_addr = Some(endpoint);
             sock.state = SocketState::Bound;
         }
     }
@@ -4799,19 +5048,19 @@ pub fn sys_listen(current_slot: usize, fd: usize, backlog: usize) -> usize {
     usize::MAX
 }
 
-fn endpoint_to_sockaddr(endpoint: IpEndpoint) -> Option<SockAddrIn> {
-    let ip = match endpoint.addr {
-        IpAddress::Ipv4(ip) => ip,
-        _ => return None,
-    };
-    Some(SockAddrIn {
-        sin_family: AF_INET,
-        sin_port: endpoint.port.to_be(),
-        sin_addr: crate::net::InAddr {
-            s_addr: ip.to_bits(),
-        },
-        sin_zero: [0; 8],
-    })
+fn read_socket_endpoint(addr:*const u8,len:usize)->Result<(IpEndpoint,bool),usize>{
+    if addr.is_null()||len<2{return Err(EFAULT);}let family=unsafe{*(addr as *const u16)};
+    match family{
+        AF_INET=>{if len<core::mem::size_of::<SockAddrIn>(){return Err(EINVAL);}let a=unsafe{*(addr as *const SockAddrIn)};let ip=Ipv4Addr::from_bits(a.sin_addr.s_addr);Ok((IpEndpoint{addr:IpAddress::Ipv4(ip),port:u16::from_be(a.sin_port)},ip.is_unspecified()))}
+        crate::net::types::AF_INET6=>{if len<core::mem::size_of::<crate::net::types::SockAddrIn6>(){return Err(EINVAL);}let a=unsafe{*(addr as *const crate::net::types::SockAddrIn6)};let ip=Ipv6Address::from_octets(a.sin6_addr);Ok((IpEndpoint{addr:IpAddress::Ipv6(ip),port:u16::from_be(a.sin6_port)},ip.is_unspecified()))}
+        _=>Err(EAFNOSUPPORT)
+    }
+}
+fn write_socket_endpoint(endpoint:IpEndpoint,out:*mut u8,len:*mut u32)->usize{
+    if out.is_null()||len.is_null(){return EFAULT;}unsafe{match endpoint.addr{
+        IpAddress::Ipv4(ip)=>{let value=SockAddrIn{sin_family:AF_INET,sin_port:endpoint.port.to_be(),sin_addr:crate::net::InAddr{s_addr:ip.to_bits()},sin_zero:[0;8]};let need=core::mem::size_of::<SockAddrIn>();let copy=(*len as usize).min(need);core::ptr::copy_nonoverlapping((&value as *const SockAddrIn).cast::<u8>(),out,copy);*len=need as u32;}
+        IpAddress::Ipv6(ip)=>{let value=crate::net::types::SockAddrIn6{sin6_family:crate::net::types::AF_INET6,sin6_port:endpoint.port.to_be(),sin6_flowinfo:0,sin6_addr:ip.octets(),sin6_scope_id:0};let need=core::mem::size_of::<crate::net::types::SockAddrIn6>();let copy=(*len as usize).min(need);core::ptr::copy_nonoverlapping((&value as *const crate::net::types::SockAddrIn6).cast::<u8>(),out,copy);*len=need as u32;}
+    }}0
 }
 
 pub fn sys_accept4(
@@ -4867,15 +5116,6 @@ pub fn sys_accept4(
         };
 
         if let Some((accepted_id, local_endpoint, remote_endpoint)) = accepted {
-            let Some(local_addr) = endpoint_to_sockaddr(local_endpoint) else {
-                crate::net::stack::defer_remove_handle(accepted_id);
-                return EINVAL;
-            };
-            let Some(peer_addr) = endpoint_to_sockaddr(remote_endpoint) else {
-                crate::net::stack::defer_remove_handle(accepted_id);
-                return EINVAL;
-            };
-
             {
                 let mut table = SOCKET_TABLE.lock();
                 if !table.insert_with_id(accepted_id, domain, ty, protocol, current_slot) {
@@ -4884,8 +5124,8 @@ pub fn sys_accept4(
                     return ENOMEM;
                 }
                 let socket = table.get_mut(accepted_id).unwrap();
-                socket.local_addr = Some(local_addr);
-                socket.peer_addr = Some(peer_addr);
+                socket.local_addr = Some(local_endpoint);
+                socket.peer_addr = Some(remote_endpoint);
                 socket.state = SocketState::Connected;
             }
 
@@ -4914,17 +5154,7 @@ pub fn sys_accept4(
             }
 
             if !addr.is_null() {
-                let required = core::mem::size_of::<SockAddrIn>();
-                let supplied = unsafe { *addrlen as usize };
-                let copy_len = supplied.min(required);
-                unsafe {
-                    core::ptr::copy_nonoverlapping(
-                        (&peer_addr as *const SockAddrIn).cast::<u8>(),
-                        addr,
-                        copy_len,
-                    );
-                    *addrlen = required as u32;
-                }
+                let result=write_socket_endpoint(remote_endpoint,addr,addrlen);if result!=0{return result;}
             }
 
             return accepted_fd;
@@ -4945,13 +5175,7 @@ pub fn sys_connect(current_slot: usize, fd: usize, addr_ptr: *const u8, addrlen:
     if addr_ptr.is_null() {
         return EFAULT;
     }
-    if addrlen < core::mem::size_of::<SockAddrIn>() {
-        return EINVAL;
-    }
-    let addr = unsafe { *(addr_ptr as *const SockAddrIn) };
-    if addr.sin_family != AF_INET {
-        return EINVAL;
-    }
+    let (endpoint, _)=match read_socket_endpoint(addr_ptr,addrlen){Ok(v)=>v,Err(e)=>return e};
 
     let (socket_id, nonblock) = unsafe {
         let Some(ref current) = TASK_MANAGER.tasks[current_slot] else {
@@ -4962,11 +5186,6 @@ pub fn sys_connect(current_slot: usize, fd: usize, addr_ptr: *const u8, addrlen:
             _ => return EBADF,
         };
         (socket_id, current.fd_table.is_nonblock(fd))
-    };
-
-    let endpoint = IpEndpoint {
-        addr: IpAddress::Ipv4(Ipv4Addr::from_bits(addr.sin_addr.s_addr)),
-        port: u16::from_be(addr.sin_port),
     };
 
     // UDP connect only records the peer and binds an ephemeral local port.
@@ -4993,7 +5212,7 @@ pub fn sys_connect(current_slot: usize, fd: usize, addr_ptr: *const u8, addrlen:
             }
             let mut table = SOCKET_TABLE.lock();
             if let Some(sock) = table.get_mut(socket_id) {
-                sock.peer_addr = Some(addr);
+                sock.peer_addr = Some(endpoint);
                 sock.state = SocketState::Connected;
             }
             return 0;
@@ -5020,15 +5239,11 @@ pub fn sys_connect(current_slot: usize, fd: usize, addr_ptr: *const u8, addrlen:
 
         let state = stack.sockets.get::<tcp::Socket>(handle).state();
         if state == tcp::State::Established {
-            let local_addr = stack
-                .sockets
-                .get::<tcp::Socket>(handle)
-                .local_endpoint()
-                .and_then(endpoint_to_sockaddr);
+            let local_addr = stack.sockets.get::<tcp::Socket>(handle).local_endpoint();
             let mut table = SOCKET_TABLE.lock();
             if let Some(sock) = table.get_mut(socket_id) {
                 sock.local_addr = local_addr;
-                sock.peer_addr = Some(addr);
+                sock.peer_addr = Some(endpoint);
                 sock.state = SocketState::Connected;
             }
             return 0;
@@ -5076,15 +5291,11 @@ pub fn sys_connect(current_slot: usize, fd: usize, addr_ptr: *const u8, addrlen:
             Err(_) => return EINVAL,
         }
 
-        let local_addr = stack
-            .sockets
-            .get::<tcp::Socket>(handle)
-            .local_endpoint()
-            .and_then(endpoint_to_sockaddr);
+        let local_addr = stack.sockets.get::<tcp::Socket>(handle).local_endpoint();
         let mut table = SOCKET_TABLE.lock();
         if let Some(sock) = table.get_mut(socket_id) {
             sock.local_addr = local_addr;
-            sock.peer_addr = Some(addr);
+            sock.peer_addr = Some(endpoint);
             sock.state = SocketState::Connecting;
         }
     }
@@ -5116,11 +5327,11 @@ pub fn sys_connect(current_slot: usize, fd: usize, addr_ptr: *const u8, addrlen:
             let socket = stack.sockets.get::<tcp::Socket>(handle);
             match socket.state() {
                 tcp::State::Established => {
-                    let local_addr = socket.local_endpoint().and_then(endpoint_to_sockaddr);
+                    let local_addr = socket.local_endpoint();
                     let mut table = SOCKET_TABLE.lock();
                     if let Some(sock) = table.get_mut(socket_id) {
                         sock.local_addr = local_addr;
-                        sock.peer_addr = Some(addr);
+                        sock.peer_addr = Some(endpoint);
                         sock.state = SocketState::Connected;
                     }
                     return 0;
@@ -5173,20 +5384,7 @@ fn sys_socket_name(
     let Some(socket_addr) = socket_addr else {
         return usize::MAX;
     };
-    let required_len = core::mem::size_of::<SockAddrIn>();
-    let supplied_len = unsafe { *addrlen_ptr as usize };
-    if supplied_len < required_len {
-        unsafe {
-            *addrlen_ptr = required_len as u32;
-        }
-        return usize::MAX;
-    }
-
-    unsafe {
-        (addr_ptr as *mut SockAddrIn).write(socket_addr);
-        *addrlen_ptr = required_len as u32;
-    }
-    0
+    write_socket_endpoint(socket_addr,addr_ptr,addrlen_ptr)
 }
 
 pub fn sys_getsockname(
@@ -5213,6 +5411,12 @@ pub fn sys_sendto(current_slot: usize, fd: usize, buf: *const u8, len: usize) ->
     }
     if buf.is_null() {
         return EFAULT;
+    }
+
+    let unix = unsafe { TASK_MANAGER.tasks.get(current_slot).and_then(Option::as_ref).and_then(|t| t.fd_table.get(fd).copied().map(|d| (d, t.fd_table.is_nonblock(fd)))) };
+    if let Some((FileDescriptor::UnixSocket { write_pipe, .. }, nonblock)) = unix {
+        let result = pipe::pipe_try_write(write_pipe, buf, len);
+        return if result == usize::MAX { if nonblock { EAGAIN } else { BLOCK_AND_RESTART } } else if result == 0 { EPIPE } else { result };
     }
 
     let (socket_id, nonblock) = unsafe {
@@ -5273,12 +5477,8 @@ pub fn sys_sendto(current_slot: usize, fd: usize, buf: *const u8, len: usize) ->
             let Some(peer) = peer else {
                 return EINVAL;
             };
-            let endpoint = IpEndpoint {
-                addr: IpAddress::Ipv4(Ipv4Addr::from_bits(peer.sin_addr.s_addr)),
-                port: u16::from_be(peer.sin_port),
-            };
             let socket = stack.sockets.get_mut::<udp::Socket>(handle);
-            match socket.send_slice(data, endpoint) {
+            match socket.send_slice(data, peer) {
                 Ok(()) => {
                     drop(stack_guard);
                     crate::drivers::net::request_poll();
@@ -5304,6 +5504,12 @@ pub fn sys_recvfrom(current_slot: usize, fd: usize, buf: *mut u8, len: usize) ->
         return EFAULT;
     }
 
+    let unix = unsafe { TASK_MANAGER.tasks.get(current_slot).and_then(Option::as_ref).and_then(|t| t.fd_table.get(fd).copied().map(|d| (d, t.fd_table.is_nonblock(fd)))) };
+    if let Some((FileDescriptor::UnixSocket { read_pipe, .. }, nonblock)) = unix {
+        let result = pipe::pipe_try_read(read_pipe, buf, len);
+        return if result == usize::MAX { if nonblock { EAGAIN } else { BLOCK_AND_RESTART } } else { result };
+    }
+
     let (socket_id, nonblock) = unsafe {
         let Some(ref current) = TASK_MANAGER.tasks[current_slot] else {
             return EBADF;
@@ -5315,6 +5521,14 @@ pub fn sys_recvfrom(current_slot: usize, fd: usize, buf: *mut u8, len: usize) ->
         (socket_id, current.fd_table.is_nonblock(fd))
     };
     let user_buf = unsafe { core::slice::from_raw_parts_mut(buf, len) };
+
+    if SOCKET_TABLE
+        .lock()
+        .get(socket_id)
+        .is_some_and(|socket| socket.read_shutdown)
+    {
+        return 0;
+    }
 
     loop {
         // See sys_sendto(): network I/O from an int 0x80 syscall must never
@@ -5371,9 +5585,7 @@ pub fn sys_recvfrom(current_slot: usize, fd: usize, buf: *mut u8, len: usize) ->
                     Ok((size, endpoint)) => {
                         let mut table = SOCKET_TABLE.lock();
                         if let Some(sock) = table.get_mut(socket_id) {
-                            if let Some(peer) = endpoint_to_sockaddr(endpoint) {
-                                sock.peer_addr = Some(peer);
-                            }
+                            sock.peer_addr = Some(endpoint);
                         }
                         drop(table);
                         drop(stack_guard);
@@ -5393,19 +5605,48 @@ pub fn sys_recvfrom(current_slot: usize, fd: usize, buf: *mut u8, len: usize) ->
     }
 }
 
-pub fn sys_shutdown(current_slot: usize, fd: usize, _how: u32) -> usize {
-    unsafe {
-        if let Some(ref mut current) = TASK_MANAGER.tasks[current_slot] {
-            if let Some(FileDescriptor::Socket { socket_id }) = current.fd_table.get(fd) {
-                let mut table = SOCKET_TABLE.lock();
-                if let Some(sock) = table.get_mut(*socket_id) {
-                    sock.state = SocketState::Closed;
-                    return 0;
-                }
-            }
-        }
+pub fn sys_shutdown(current_slot: usize, fd: usize, how: u32) -> usize {
+    if how > 2 {
+        return EINVAL;
     }
-    usize::MAX
+
+    let socket_id = unsafe {
+        let Some(ref current) = TASK_MANAGER.tasks[current_slot] else {
+            return EBADF;
+        };
+        match current.fd_table.get(fd) {
+            Some(FileDescriptor::Socket { socket_id }) => *socket_id,
+            _ => return EBADF,
+        }
+    };
+
+    let Some(mut stack_guard) = NET_STACK.try_lock() else {
+        return BLOCK_AND_RESTART;
+    };
+    let Some(ref mut stack) = *stack_guard else {
+        return ENXIO;
+    };
+    let Some((handle, is_tcp)) = stack.get_handle(socket_id) else {
+        return EBADF;
+    };
+    if !is_tcp {
+        return EOPNOTSUPP;
+    }
+
+    if how == 0 || how == 2 {
+        let mut table = SOCKET_TABLE.lock();
+        let Some(socket) = table.get_mut(socket_id) else {
+            return EBADF;
+        };
+        socket.read_shutdown = true;
+    }
+    if how == 1 || how == 2 {
+        stack.sockets.get_mut::<tcp::Socket>(handle).close();
+    }
+
+    drop(stack_guard);
+    crate::drivers::net::request_poll();
+    0
 }
 
 // ====================== WINDOW MANAGER ======================

@@ -67,7 +67,7 @@ fn usage_bar(busy_tenths: u32) -> String {
 fn draw(previous: &[CpuTimes], current: &[CpuTimes], interval_ms: u32) {
     print!("\x1b[2J\x1b[H");
     println!(
-        "Felix CPU usage  (sample: {} ms, Ctrl+C to exit)",
+        "Popug OS CPU usage  (sample: {} ms, Ctrl+C to exit)",
         interval_ms
     );
     println!("CPU       USER   SYSTEM     IDLE     BUSY  LOAD");

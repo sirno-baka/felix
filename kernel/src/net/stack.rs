@@ -6,7 +6,7 @@ use smoltcp::iface::{
 };
 use smoltcp::socket::{dhcpv4, tcp, udp};
 use smoltcp::time::Instant;
-use smoltcp::wire::{EthernetAddress, IpAddress, IpCidr, IpEndpoint, Ipv4Address, Ipv4Cidr};
+use smoltcp::wire::{EthernetAddress, IpAddress, IpCidr, IpEndpoint, Ipv4Address, Ipv4Cidr, Ipv6Address, Ipv6Cidr};
 
 use crate::drivers::net::AnyNic;
 use crate::drivers::net::{NetworkReady, READY_WORDS};
@@ -89,6 +89,11 @@ impl NetStack {
         let config = Config::new(EthernetAddress(mac).into());
         let mut iface = Interface::new(config, &mut device, Instant::from_millis(0));
 
+        // Always expose an RFC 4291 link-local IPv6 address derived from the
+        // NIC MAC. Global IPv6 can be added later without replacing it.
+        let ll = Ipv6Address::from_octets([0xfe,0x80,0,0,0,0,0,0,mac[0]^2,mac[1],mac[2],0xff,0xfe,mac[3],mac[4],mac[5]]);
+        iface.update_ip_addrs(|addrs| { let _ = addrs.push(IpCidr::Ipv6(Ipv6Cidr::new(ll,64))); });
+
         // address via ifconfig static | dhcp
 
         let sockets = SocketSet::new(vec![]);
@@ -111,7 +116,7 @@ impl NetStack {
 
     fn clear_ipv4(&mut self) {
         self.iface.update_ip_addrs(|addrs| {
-            addrs.clear();
+            addrs.retain(|a| matches!(a, IpCidr::Ipv6(_)));
         });
         self.iface.routes_mut().remove_default_ipv4_route();
         self.if_ip = Ipv4Address::UNSPECIFIED;
@@ -376,7 +381,7 @@ impl NetStack {
         ty: u16,
         protocol: u8,
     ) -> Option<(usize, SocketHandle)> {
-        if domain != AF_INET {
+        if domain != AF_INET && domain != AF_INET6 {
             return None;
         }
 

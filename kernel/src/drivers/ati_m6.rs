@@ -3,7 +3,7 @@
 //! Target panel from Sony VAIO PCG-C1MAH BIOS:
 //!   1280x600 @ 65.00 MHz
 //!   1280 1424 1536 1688
-//!    600  630  636  640
+//!    600  602  602  640 (sync width clamped to one line)
 //!
 //! The BIOS timing block in the ROM gives:
 //!   ref_div=8, post_div selector=2 (divide by 4), fb_div=77
@@ -17,6 +17,10 @@ use crate::memory::resources::{ResourceKind, reserve_and_ioremap};
 use crate::pci::bar::Bar;
 use crate::pci::find_device;
 use core::ptr::{read_volatile, write_volatile};
+use core::sync::atomic::{AtomicU32, Ordering};
+
+static DEBUG_MMIO: AtomicU32 = AtomicU32::new(0);
+static NATIVE_READY: AtomicU32 = AtomicU32::new(0);
 
 const ATI_VENDOR: u16 = 0x1002;
 const M6_LY_DEVICE: u16 = 0x4c59;
@@ -81,7 +85,9 @@ const PPLL_ATOMIC_UPDATE_EN: u32 = 1 << 1;
 const PPLL_VGA_ATOMIC_UPDATE_EN: u32 = 1 << 2;
 const VCLK_SRC_SEL_CPUCLK: u32 = 3 << 16;
 
-// Native mode.
+// Native mode calibrated on PCG-C1MAH (confirmed working 2026-09-05).
+// 630/636 and a six-line vertical sync were tested and distorted the panel.
+// Preserve 602/602; the BIOS-table interpretation in early notes was incorrect.
 const XRES: u32 = 1280;
 const YRES: u32 = 600;
 const HTOTAL: u32 = 1688;
@@ -197,6 +203,33 @@ pub fn init_native_lcd() -> Result<(), &'static str> {
 
     let mmio = Mmio {
         base: mmio_virt.0 as *mut u8,
+    };
+    DEBUG_MMIO.store(mmio_virt.0, Ordering::Release);
+
+    // Map the entire native scanout before touching hardware. A smaller BIOS
+    // mode may have mapped less VRAM. Remapping can also change the virtual base.
+    {
+        use crate::drivers::framebuffer;
+        let mut guard = framebuffer::FRAMEBUFFER.lock();
+        let fb = guard.as_mut().ok_or("ATI M6 requires a VBE framebuffer")?;
+        let bytespp = match fb.info.bpp {
+            15 | 16 => 2,
+            24 => 3,
+            32 => 4,
+            _ => return Err("unsupported ATI M6 framebuffer format"),
+        };
+        let pitch = XRES * bytespp;
+        let result = framebuffer::map_framebuffer_resource(
+            fb.info.address,
+            pitch * YRES + 0x10000,
+            "ati-m6-framebuffer",
+        );
+        // Even an unsuccessful remap may restore the old range at a new VA.
+        fb.virt_base = framebuffer::current_lfb_virt();
+        if fb.virt_base == 0 {
+            *guard = None;
+        }
+        result?;
     };
 
     unsafe {
@@ -424,5 +457,38 @@ pub fn init_native_lcd() -> Result<(), &'static str> {
             pitch_bytes
         );
     }
+    NATIVE_READY.store(1, Ordering::Release);
     Ok(())
+}
+
+/// Live read-only register snapshot for F12. Never probe PCI or take driver locks
+/// from the keyboard interrupt, and never touch the indexed PLL registers here.
+pub struct DebugSnapshot;
+impl core::fmt::Display for DebugSnapshot {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let base = DEBUG_MMIO.load(Ordering::Acquire);
+        if base == 0 {
+            return writeln!(f, "M6 NOT MAPPED");
+        }
+        let mmio = Mmio { base: base as *mut u8 };
+        unsafe {
+            let crtc_gen = mmio.read32(CRTC_GEN_CNTL);
+            let h = mmio.read32(CRTC_H_TOTAL_DISP);
+            let v = mmio.read32(CRTC_V_TOTAL_DISP);
+            let pitch = mmio.read32(CRTC_PITCH);
+            writeln!(f, "M6 READY {}", NATIVE_READY.load(Ordering::Acquire))?;
+            writeln!(f, "HW {}x{}", (((h >> 16) & 0x1ff) + 1) * 8, ((v >> 16) & 0xfff) + 1)?;
+            writeln!(f, "HW PITCH PX {}", (pitch & 0x3ff) * 8)?;
+            writeln!(f, "HW FORMAT {}", (crtc_gen >> 8) & 0xf)?;
+            for (name, reg) in [
+                ("GEN", CRTC_GEN_CNTL), ("PITCH", CRTC_PITCH),
+                ("OFFSET", CRTC_OFFSET), ("OFFCTL", CRTC_OFFSET_CNTL),
+                ("FPGEN", FP_GEN_CNTL), ("HSTR", FP_HORZ_STRETCH),
+                ("VSTR", FP_VERT_STRETCH),
+            ] {
+                writeln!(f, "{} {:08x}", name, mmio.read32(reg))?;
+            }
+        }
+        Ok(())
+    }
 }

@@ -2,10 +2,16 @@ mod alloc;
 pub mod handler;
 
 pub const SYS_EXIT: u32 = 1;
+pub const SYS_FORK: u32 = 2;
 pub const SYS_READ: u32 = 3;
 pub const SYS_WRITE: u32 = 4;
 pub const SYS_OPEN: u32 = 5; // open(filename) → fd или -1
 pub const SYS_CLOSE: u32 = 6; // close(fd)
+pub const SYS_CHMOD: u32 = 15;
+pub const SYS_CHOWN: u32 = 182;
+pub const SYS_FCHMOD: u32 = 94;
+pub const SYS_FCHOWN: u32 = 95;
+pub const SYS_UMASK: u32 = 60;
 pub const SYS_MKDIR: u32 = 39;
 pub const SYS_RMDIR: u32 = 40;
 pub const SYS_UNLINK: u32 = 10; // delete/unlink(filename)
@@ -41,6 +47,14 @@ pub const SYS_BRK: u32 = 45;
 pub const SYS_MMAP: u32 = 90;
 /// munmap(addr, len) — Linux i386 #91
 pub const SYS_MUNMAP: u32 = 91;
+/// ftruncate(fd, length) — Linux i386 #93.
+pub const SYS_FTRUNCATE: u32 = 93;
+/// fsync(fd) — Linux i386 #118.
+pub const SYS_FSYNC: u32 = 118;
+/// mprotect(addr, len, prot) — Linux i386 #125.
+pub const SYS_MPROTECT: u32 = 125;
+/// msync(addr, len, flags) — Linux i386 #144.
+pub const SYS_MSYNC: u32 = 144;
 /// mmap2(addr,len,prot,flags,fd,pgoff) — Linux i386 #192
 pub const SYS_MMAP2: u32 = 192;
 /// ioctl(fd, request, arg) — Linux i386 #54 (stub)
@@ -58,6 +72,8 @@ pub const SYS_KILL: u32 = 37;
 pub const SYS_RENAME: u32 = 38;
 /// sigaction(sig, act, oldact) — set/get signal handler. 0 on success.
 pub const SYS_SIGACTION: u32 = 67;
+pub const SYS_SIGPENDING: u32 = 73;
+pub const SYS_RT_SIGPROCMASK: u32 = 175;
 /// Linux i386 waitpid(pid, status, options). options: WNOHANG=1.
 /// Returns pid of the reaped child, 0 if WNOHANG and none ready, or usize::MAX on error.
 pub const SYS_WAIT: u32 = 7;

@@ -32,6 +32,12 @@ impl SharedPageCache {
 
 static SHARED_PAGES: KMutex<SharedPageCache> = KMutex::new(SharedPageCache::new());
 
+/// Add one mapping reference when fork shares a MAP_SHARED frame.
+pub fn clone_shared_frame(frame: u32) -> bool {
+    let mut cache=SHARED_PAGES.lock();
+    if let Some(page)=cache.pages.iter_mut().find(|page|page.frame==frame){page.refs=page.refs.saturating_add(1);true}else{false}
+}
+
 /// Acquire a physical page containing inode at page-aligned offset.
 /// The caller maps the returned frame into its own page table.
 pub fn acquire_file_page(inode: u32, offset: u64) -> Result<u32, &'static str> {
@@ -126,6 +132,20 @@ pub fn release_shared_frame(frame: u32) -> SharedFrameRelease {
         let _ = VFS.get().write_at(page.inode, page.offset, bytes);
     }
     SharedFrameRelease::Last
+}
+
+/// Persist a cached MAP_SHARED page while keeping it mapped.
+pub fn sync_shared_frame(frame: u32) -> bool {
+    let page = {
+        let cache = SHARED_PAGES.lock();
+        cache.pages.iter().find(|page| page.frame == frame).copied()
+    };
+    let Some(page) = page else { return false; };
+    let virt = phys_to_virt(frame << 12);
+    unsafe {
+        let bytes = slice::from_raw_parts(virt as *const u8, page.write_len);
+        VFS.get().write_at(page.inode, page.offset, bytes) == page.write_len
+    }
 }
 
 /// Release either a private user frame or one reference to a shared frame.

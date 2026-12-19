@@ -1,0 +1,4 @@
+[package]
+name = "runtime-smoke"
+version.workspace = true
+edition.workspace = true

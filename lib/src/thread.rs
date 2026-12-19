@@ -42,6 +42,7 @@ where
     }
     start.shared.state.store(FINISHED, Ordering::Release);
     drop(start);
+    unsafe { crate::abi::felix_rt_tls_cleanup() };
     unsafe { crate::syscall::thread_exit(0) }
 }
 

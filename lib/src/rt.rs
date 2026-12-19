@@ -129,6 +129,7 @@ extern "C" fn rust_start() -> ! {
     unsafe {
         ARGC = ARGC.max(0);
         ENVP = ARGV.add(ARGC as usize + 1);
+        crate::abi::felix_rt_init(ENVP);
     }
 
     extern "C" {
@@ -136,7 +137,7 @@ extern "C" fn rust_start() -> ! {
     }
 
     let code = unsafe { main() };
-    unsafe { crate::syscall::exit_status(code) }
+    unsafe { crate::abi::felix_rt_process_exit(code) }
 }
 
 #[panic_handler]

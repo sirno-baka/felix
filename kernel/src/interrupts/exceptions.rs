@@ -42,6 +42,10 @@ fn close_descriptor(closed: ClosedFileDescriptor) {
             PipeEnd::Read => pipe::pipe_close_reader(pipe_id),
             PipeEnd::Write => pipe::pipe_close_writer(pipe_id),
         },
+        FileDescriptor::UnixSocket { read_pipe, write_pipe } => {
+            pipe::pipe_close_reader(read_pipe);
+            pipe::pipe_close_writer(write_pipe);
+        }
         FileDescriptor::Pty { pty_id, side } => {
             crate::tty::close_ref(pty_id, side);
         }

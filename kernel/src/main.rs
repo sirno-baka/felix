@@ -95,9 +95,8 @@ pub const KERNEL_START: u32 = KERNEL_PHYS + KERNEL_OFFSET; // 0xC100_0000
 pub const KERNEL_SIZE: u32 = 0x0010_0000;
 pub const STACK_SIZE: u32 = 0x0040_0000; // 4 МБ стека: 0xC1200000..0xC1600000
 pub const STACK_START: u32 = 0xC160_0000;
-// Kernel heap: virt 0xC1800000..0xC2800000 → phys 0x01800000..0x02800000 (allocator.rs).
-// Frame allocator starts at FRAME_ALLOC_START = 0x02800000 (must be past heap end).
-pub const HEAP_END_VIRT: u32 = 0xC280_0000;
+// End of the fixed bootstrap arena; the heap can acquire additional pages.
+pub const HEAP_END_VIRT: u32 = KERNEL_OFFSET + crate::memory::allocator::BOOTSTRAP_END;
 
 #[macro_export]
 macro_rules! run {
@@ -224,9 +223,12 @@ pub extern "C" fn higher_half_entry() -> ! {
             let mut pm = PAGING.lock();
             pm.init(HEAP_END_VIRT);
 
-            crate::memory::paging::KERNEL_END_PAGE = pm.next_free_page;
+            crate::memory::paging::KERNEL_END_PAGE = crate::memory::paging::FRAME_ALLOC_START >> 12;
             crate::memory::paging::KERNEL_PD_PHYS = pm.dir_phys();
         }
+
+        #[cfg(feature = "memory-selftest")]
+        crate::memory::allocator::selftest();
 
         if let Err(e) = crate::memory::resources::init() {
             println!("[mem] resource manager init error: {}", e);

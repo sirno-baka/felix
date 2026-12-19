@@ -117,7 +117,7 @@ pub fn init_rootfs() -> bool {
             println!("[init] BootInfo has no ramdisk — IDE path");
         } else {
             // Do not let the frame allocator hand out pages that overlap the image.
-            reserve_frames_past(info.disk_phys, info.disk_sectors);
+            // The exact ramdisk range was reserved during PageManager::init.
 
             let ram = RamDisk::from_phys(info.disk_phys, info.disk_sectors);
             let arc: Arc<spin::Mutex<dyn BlockDevice>> = Arc::new(spin::Mutex::new(ram));
@@ -228,22 +228,6 @@ fn read_bootinfo() -> Option<BootInfo> {
     } else {
         None
     }
-}
-
-/// Bump the frame allocator past the bootloader ramdisk so we never reuse it.
-fn reserve_frames_past(disk_phys: u32, sectors: u32) {
-    let end = disk_phys as u64 + sectors as u64 * 512;
-    let end_page = ((end + 4095) / 4096) as u32;
-    interrupt_sync::without_interrupts(|| unsafe {
-        let mut pm = PAGING.lock();
-        if pm.next_free_page < end_page {
-            println!(
-                "[init] reserve frames: next {} → {}",
-                pm.next_free_page, end_page
-            );
-            pm.next_free_page = end_page;
-        }
-    });
 }
 
 fn register_ide_disks(devfs: &DevFS, mount_extra: bool) {

@@ -28,7 +28,7 @@ unsafe extern "C" {
 #[unsafe(no_mangle)]
 pub extern "C" fn main() -> ! {
     clear();
-    print(b"[!] Felix\r\n\0");
+    print(b"[!] Popug OS\r\n\0");
     print(b"[!] Load\r\n\0");
 
     let start = unsafe { &_bootloader_start as *const u16 };

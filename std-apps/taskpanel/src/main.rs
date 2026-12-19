@@ -12,8 +12,8 @@ use taffy::prelude::{Dimension, LengthPercentageAuto};
 
 const PANEL_H: u32 = 42;
 const MAX_TASK_BUTTONS: usize = 8;
-const PANEL_TITLE: &str = "Felix Task Panel";
-const START_MENU_TITLE: &str = "Felix Start Menu";
+const PANEL_TITLE: &str = "Popug OS Task Panel";
+const START_MENU_TITLE: &str = "Popug OS Start Menu";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     run()?;

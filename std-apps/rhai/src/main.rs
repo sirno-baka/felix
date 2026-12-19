@@ -16,7 +16,7 @@ fn run() -> Result<i32, Box<EvalAltResult>> {
     let first = args.next();
     match first.as_deref() {
         Some("-h" | "--help") => { print_help(&program); return Ok(0); }
-        Some("-V" | "--version") => { println!("Felix Rhai {VERSION}"); return Ok(0); }
+        Some("-V" | "--version") => { println!("Popug OS Rhai {VERSION}"); return Ok(0); }
         _ => {}
     }
     let engine = system_engine();
@@ -31,7 +31,7 @@ fn run() -> Result<i32, Box<EvalAltResult>> {
 }
 
 fn repl(engine: &rhai::Engine) -> Result<i32, Box<EvalAltResult>> {
-    println!("Felix Rhai {VERSION}. Type :help or :quit.");
+    println!("Popug OS Rhai {VERSION}. Type :help or :quit.");
     let mut scope = base_scope("rhai", Array::new());
     loop {
         print!("> "); let _ = io::stdout().flush();

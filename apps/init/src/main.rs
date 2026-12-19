@@ -7,7 +7,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use libfelix::prelude::*;
 use libfelix::syscall::{
-    getpid, spawn_env, sys_sleep, waitpid_status, wifexited,
+    getpid, spawn_path_env_pgid, sys_sleep, waitpid_status, wifexited,
     wifsignaled, wexitstatus, wtermsig, WNOHANG,
 };
 
@@ -27,7 +27,6 @@ fn exit_code_from_wait(status: i32) -> i32 {
 
 struct Service {
     argv: Vec<String>,
-    image: Vec<u8>,
     respawn: bool,
     pid: Option<i32>,
 }
@@ -82,33 +81,14 @@ fn load_services() -> Vec<Service> {
 
     let mut services = Vec::new();
     for (respawn, argv) in specs {
-        let Some(path) = argv.first() else { continue; };
-        match read_file(path) {
-            Some(image) if image.len() >= 4 => services.push(Service {
-                argv,
-                image,
-                respawn,
-                pid: None,
-            }),
-            _ => println!("init: cannot load {}", path),
-        }
+        services.push(Service { argv, respawn, pid: None });
     }
     services
 }
 
 fn run_boot_selftest() {
-    let Some(image) = read_file(SELFTEST) else {
-        println!("init: {} not found", SELFTEST);
-        return;
-    };
-    if image.len() < 4 {
-        println!("init: {} is invalid", SELFTEST);
-        return;
-    }
-
     let mut service = Service {
         argv: alloc::vec![SELFTEST.to_string()],
-        image,
         respawn: false,
         pid: None,
     };
@@ -128,8 +108,7 @@ fn run_boot_selftest() {
 }
 
 fn spawn_service(service: &mut Service) -> bool {
-    if service.image.len() < 4 || service.argv.is_empty() { return false; }
-
+    if service.argv.is_empty() { return false; }
     let mut argv_store = Vec::new();
     for arg in &service.argv {
         let mut s = arg.clone();
@@ -141,14 +120,10 @@ fn spawn_service(service: &mut Service) -> bool {
     let env_store = [String::from("PATH=/bin\0"), String::from("HOME=/home/user\0")];
     let envp: Vec<*const u8> = env_store.iter().map(|s| s.as_ptr()).collect();
 
-    let pid = if &service.image[..4] == b"\x7fELF" {
-        unsafe {
-            spawn_env(
-                service.image.as_ptr(), service.image.len(), -1, -1, -1, &argv, &envp,
-            )
-        }
-    } else {
-        usize::MAX
+    // Spawn directly from VFS. Native userspace malloc retains freed blocks,
+    // so a temporary Vec would still pin the largest ELF in PID 1 forever.
+    let pid = unsafe {
+        spawn_path_env_pgid(argv[0], -1, -1, -1, &argv, &envp, -1, false)
     };
 
     if pid == usize::MAX {
@@ -169,7 +144,7 @@ fn spawn_service(service: &mut Service) -> bool {
 #[no_mangle]
 pub extern "C" fn main() -> i32 {
     let pid = unsafe { getpid() };
-    println!("Felix init: service manager pid={}", pid);
+    println!("Popug OS init: service manager pid={}", pid);
     if pid != 1 {
         println!("init: expected PID 1, got {}", pid);
     }

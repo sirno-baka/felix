@@ -1328,6 +1328,22 @@ fn blit_surface_rect(
     }
     let w = w.min(surf.width - sx).min(fb.info.width as u32 - dx);
     let h = h.min(surf.height - sy).min(fb.info.height as u32 - dy);
+    if fb.info.bpp != 32 {
+        let bytespp = (fb.info.bpp as usize + 7) / 8;
+        for y in 0..h as usize {
+            let src = (sy as usize + y) * surf.pitch as usize + sx as usize * 4;
+            let dst = (dy as usize + y) * fb.info.pitch as usize + dx as usize * bytespp;
+            unsafe {
+                super::pixel::copy_bgrx_row(
+                    &surf.pixels[src..src + w as usize * 4],
+                    core::slice::from_raw_parts_mut(
+                        (fb.virt_base as *mut u8).add(dst), w as usize * bytespp,
+                    ), fb.info.bpp,
+                );
+            }
+        }
+        return;
+    }
     let dst_pitch = fb.info.pitch as usize;
     let src_pitch = surf.pitch as usize;
     let row = w as usize * 4;
@@ -1363,6 +1379,32 @@ fn blit_shared_rect(
     }
     let w = w.min(surf.width - sx).min(fb.info.width as u32 - dx);
     let h = h.min(surf.height - sy).min(fb.info.height as u32 - dy);
+    if fb.info.bpp != 32 {
+        // Shared surfaces can consist of noncontiguous physical pages. Read
+        // bounded BGRX spans through copy_span_to before packing for scanout.
+        let mut pixels = [0u8; 256];
+        let bytespp = (fb.info.bpp as usize + 7) / 8;
+        for y in 0..h as usize {
+            let mut x = 0usize;
+            while x < w as usize {
+                let count = (w as usize - x).min(pixels.len() / 4);
+                let src = (sy as usize + y) * surf.pitch as usize + (sx as usize + x) * 4;
+                surf.copy_span_to(src, pixels.as_mut_ptr(), count * 4);
+                let dst = (dy as usize + y) * fb.info.pitch as usize
+                    + (dx as usize + x) * bytespp;
+                unsafe {
+                    super::pixel::copy_bgrx_row(
+                        &pixels[..count * 4],
+                        core::slice::from_raw_parts_mut(
+                            (fb.virt_base as *mut u8).add(dst), count * bytespp,
+                        ), fb.info.bpp,
+                    );
+                }
+                x += count;
+            }
+        }
+        return;
+    }
     let dst_pitch = fb.info.pitch as usize;
     let src_pitch = surf.pitch as usize;
     let row = w as usize * 4;

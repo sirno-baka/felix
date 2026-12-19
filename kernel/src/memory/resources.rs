@@ -214,7 +214,7 @@ impl ResourceManager {
         if size == 0 {
             return false;
         }
-        !self.ranges.iter().any(|r| {
+        !super::frames::overlaps_heap(start, size) && !self.ranges.iter().any(|r| {
             let r_end = r.start.saturating_add(r.size);
             start < r_end && r.start < end
         })
@@ -237,6 +237,12 @@ impl ResourceManager {
             kind,
             owner,
         };
+
+        if super::frames::overlaps_heap(start, size) {
+            return Err(ResourceError::Overlap { requested, existing: PhysRange {
+                start, size, kind: ResourceKind::Kernel, owner: "dynamic-heap",
+            }});
+        }
 
         for &existing in &self.ranges {
             let existing_end = existing.end()?;
@@ -875,6 +881,8 @@ pub fn dma_free(mut buffer: DmaBuffer) -> Result<(), ResourceError> {
 }
 
 pub fn dump_ranges() {
+    crate::println!("[mem] dynamic kernel heap: {} KiB in shared frame pool",
+        super::frames::heap_pages() * 4);
     let ranges = RESOURCE_MANAGER.lock();
     crate::println!(
         "[mem] physical resource map ({} ranges):",
@@ -931,8 +939,8 @@ pub fn init() -> Result<(), ResourceError> {
         "bios-lowmem",
     )?;
 
-    // Felix's current linked/direct-mapped layout. These remain fixed until the
-    // linker/heap layout itself is made dynamic; drivers must never allocate here.
+    // Fixed boot/kernel region and small bootstrap heap. Dynamic heap pages
+    // are owned by the independent frame pool, avoiding registry/heap recursion.
     reserve_range(
         0x0010_0000,
         0x00f0_0000,
@@ -947,13 +955,13 @@ pub fn init() -> Result<(), ResourceError> {
     )?;
     reserve_range(
         0x0180_0000,
-        0x0100_0000,
+        (super::allocator::BOOTSTRAP_END - super::allocator::BOOTSTRAP_START) as u64,
         ResourceKind::Kernel,
-        "kernel-heap",
+        "bootstrap-heap",
     )?;
 
-    // If PXE supplied a RAM disk, claim it now. The frame allocator is already
-    // bumped past this range in paging::init; this entry adds ownership/overlap
+    // If PXE supplied a RAM disk, claim it now. The exact range was already
+    // excluded from the pool in paging::init; this adds ownership/overlap
     // diagnostics for device allocations.
     unsafe {
         let bi = core::ptr::read_volatile(

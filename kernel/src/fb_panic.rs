@@ -141,8 +141,8 @@ pub fn try_show(args: fmt::Arguments) -> bool {
         None => return false,
     };
     fb.clear();
-    dump_recent_log(&mut fb);
     let _ = fb.write_fmt(args);
+    dump_recent_log(&mut fb);
     true
 }
 
@@ -288,9 +288,6 @@ impl Fb {
     fn newline(&mut self) {
         self.cx = 0;
         self.cy += 1;
-        if self.cy >= self.rows {
-            self.cy = self.rows.saturating_sub(1);
-        }
     }
 
     fn putc(&mut self, c: char) {
@@ -305,6 +302,9 @@ impl Fb {
         if self.cx >= self.cols {
             self.newline();
         }
+        if self.cy >= self.rows {
+            return;
+        }
         self.draw_char(self.cx, self.cy, c);
         self.cx += 1;
     }
@@ -316,5 +316,29 @@ impl Write for Fb {
             self.putc(c);
         }
         Ok(())
+    }
+}
+
+/// Keep each line short enough to read even when scanout geometry is broken.
+pub struct VideoDebugSnapshot;
+impl fmt::Display for VideoDebugSnapshot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let info = read_fb_info();
+        let (w, h, bpp, pitch, phys) =
+            (info.width, info.height, info.bpp, info.pitch, info.address);
+        writeln!(f, "VIDEO DIAG 03")?;
+        writeln!(f, "ABI {}x{}", w, h)?;
+        writeln!(f, "BPP {}", bpp)?;
+        writeln!(f, "SW PITCH {}", pitch)?;
+        writeln!(f, "PHYS {:08x}", phys)?;
+        writeln!(f, "VIRT {:08x}", crate::drivers::framebuffer::current_lfb_virt())?;
+        if let Some(guard) = crate::drivers::framebuffer::FRAMEBUFFER.try_lock_nb() {
+            if let Some(fb) = guard.as_ref() {
+                let (w, h, p) = (fb.info.width, fb.info.height, fb.info.pitch);
+                writeln!(f, "WM {}x{}", w, h)?;
+                writeln!(f, "WM PITCH {}", p)?;
+            }
+        }
+        write!(f, "{}", crate::drivers::ati_m6::DebugSnapshot)
     }
 }

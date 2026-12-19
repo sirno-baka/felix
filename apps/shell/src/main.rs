@@ -333,7 +333,7 @@ impl Shell {
     }
 
     fn prompt(&self) -> String {
-        let mut s = String::from("felix:");
+        let mut s = String::from("popug:");
         s.push_str(&self.cwd);
         s.push_str("$ ");
         s
@@ -1755,7 +1755,7 @@ pub extern "C" fn main() -> i32 {
         let _ = unsafe { syscall::tcsetattr(0, &editor_mode as *const _) };
     }
 
-    term.push("=== Felix User Shell ===");
+    term.push("=== Popug OS User Shell ===");
     term.push("Tab paths · arrows edit/history · Ctrl+C/Z · Ctrl+A/E/U/K/W · help");
     term.push("");
     redraw_editor(&mut term, &shell, &editor);

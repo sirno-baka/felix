@@ -326,10 +326,13 @@ fn test_device_irqs() -> bool {
             );
             return false;
         }
-        println!(
-            "selftest: audio IRQ{} handled {} -> {}",
+        // Emit the machine-checked result in one syscall: formatting separate
+        // fragments lets concurrent thread diagnostics split this line.
+        let report = alloc::format!(
+            "selftest: audio IRQ{} handled {} -> {}\n",
             irq, handled_before, handled_after
         );
+        unsafe { write(1, report.as_ptr(), report.len()); }
     }
     true
 }

@@ -1,6 +1,5 @@
 use crate::println;
 use crate::sync::mutex::Mutex;
-use alloc::vec::Vec;
 use core::arch::asm;
 use core::fmt;
 use core::ptr::write_bytes;
@@ -100,26 +99,12 @@ pub const KERNEL_MMIO_END: u32 = KERNEL_OFFSET;
 pub const KERNEL_PHYS: u32 = 0x0100_0000;
 pub const KERNEL_VIRT: u32 = KERNEL_PHYS + KERNEL_OFFSET; // 0xC100_0000
 
-/// Layout (phys) — fixed kernel regions; free RAM size is detected at runtime:
-///   0x0000_0000..0x0100_0000  low mem / TEMP_PD / early
-///   0x0100_0000..0x0180_0000  kernel image
-///   0x0180_0000..0x0280_0000  kernel heap (virt 0xC1800000..0xC2800000)
-///   0x0280_0000..ram_end      free frames (user PTs, stacks, surfaces)
-///   0x0280_0000..             PXE ramdisk may sit here; reserve_frames_past()
-///
-/// Large-page window and frame limit are set by `configure_from_ram()` from
-/// CMOS / BootInfo — no hardcoded `-m N` match required.
-
-/// Upper cap: 1 GiB of 4 MiB large pages (32-bit higher-half practical limit).
-pub const LARGE_PAGE_COUNT_MAX: u32 = 256;
-/// Default until `configure_from_ram` runs (safe for -m 64M).
+/// Bootstrap heap ends at 28 MiB; all subsequent RAM is shared between
+/// kernel heap growth, user mappings, page tables, stacks and DMA.
+/// The final 4 MiB of higher-half VA belongs to recursive page tables.
+pub const LARGE_PAGE_COUNT_MAX: u32 = 255;
 pub const LARGE_PAGE_COUNT_DEFAULT: u32 = 16;
-
-/// First free physical frame. MUST be past the kernel heap end (phys 0x02800000),
-/// otherwise alloc_frame hands out pages that the kernel bump allocator is still
-/// using (Surface, Task, …) → user writes smash kernel state.
-/// NEVER allocate page 0 — that destroys FB_INFO at 0x5000.
-pub const FRAME_ALLOC_START: u32 = 0x0280_0000;
+pub const FRAME_ALLOC_START: u32 = super::allocator::BOOTSTRAP_END;
 
 /// Runtime: total usable physical RAM (bytes), filled by configure_from_ram.
 static mut DETECTED_RAM_BYTES: u32 = 64 * 1024 * 1024;
@@ -149,32 +134,14 @@ pub fn large_page_count() -> u32 {
     unsafe { LARGE_PAGE_COUNT_RT }
 }
 
-/// Configure large-page window + frame ceiling from detected physical RAM.
-/// Call once before `PageManager::init` (and before early TEMP_PD if possible).
-///
-/// - Clamps to [64 MiB, 1 GiB]
-/// - large pages = floor(ram / 4 MiB)
-/// - frames may only be handed out below `ram`
+/// Map enough large pages to cover firmware RAM, but never hand out a
+/// partial/reserved tail page. In particular do not inflate <64 MiB to 64 MiB.
 pub fn configure_from_ram(ram_bytes: u32) {
-    // Need FRAME_ALLOC_START (40 MiB) + some free frames. Require ≥64 MiB.
-    let mut ram = ram_bytes;
-    if ram < 64 * 1024 * 1024 {
-        ram = 64 * 1024 * 1024;
-    }
-    if ram > 1024 * 1024 * 1024 {
-        ram = 1024 * 1024 * 1024;
-    }
-    // Align down to 4 MiB so large-page coverage is exact.
-    ram &= !0x3F_FFFF;
-    if ram < 64 * 1024 * 1024 {
-        ram = 64 * 1024 * 1024;
-    }
-    let pages = (ram / 0x40_0000)
-        .min(LARGE_PAGE_COUNT_MAX)
-        .max(LARGE_PAGE_COUNT_DEFAULT);
+    let ram = ram_bytes.min(LARGE_PAGE_COUNT_MAX * 0x40_0000) & !4095;
+    assert!(ram > FRAME_ALLOC_START, "not enough RAM for kernel bootstrap");
     unsafe {
         DETECTED_RAM_BYTES = ram;
-        LARGE_PAGE_COUNT_RT = pages;
+        LARGE_PAGE_COUNT_RT = (ram + 0x3f_ffff) / 0x40_0000;
     }
 }
 
@@ -397,6 +364,13 @@ impl PageDirectory {
         PageDirectory::flush_page(virtual_page << 12);
     }
 
+    /// Install a copied userspace PTE while preserving its permission bits.
+    pub fn map_raw_user_page(&mut self, virtual_addr: u32, physical_frame: u32, raw_pte: u32) {
+        let flags = PTEFlags(raw_pte & 0x0fff);
+        let mut alloc = || unsafe { PAGING.lock().alloc_frame() };
+        self.map(virtual_addr >> 12, physical_frame, flags, &mut alloc);
+    }
+
     pub(crate) fn get_page_table_ptr(pd_index: usize) -> *mut [u32; ENTRIES] {
         let vaddr = VIRT_PT_BASE + (pd_index as u32 * 4096);
         vaddr as *mut [u32; ENTRIES]
@@ -609,16 +583,12 @@ impl PageDirectory {
 
 pub struct PageManager {
     pub dir: PageDirectory,
-    pub next_free_page: u32,
-    free_frames: Vec<u32>,
 }
 
 impl PageManager {
     pub const fn new() -> Self {
         PageManager {
             dir: PageDirectory::new(),
-            next_free_page: 0,
-            free_frames: Vec::new(),
         }
     }
 
@@ -682,168 +652,29 @@ impl PageManager {
         Ok(())
     }
 
-    pub fn alloc_phys_frame(&mut self) -> u32 {
-        if let Some(frame) = self.free_frames.pop() {
-            // Old teardown paths could insert the same frame more than once.
-            // Remove every duplicate before publishing the frame again.
-            self.free_frames.retain(|&candidate| candidate != frame);
-            if let Some(slot) = crate::multitasking::task::live_kernel_stack_owner(frame) {
-                panic!(
-                    "[pg] free-list frame {} still belongs to live kernel stack slot {}",
-                    frame, slot
-                );
-            }
-            return frame;
-        }
-        assert!(
-            self.next_free_page < detected_ram_bytes() >> 12,
-            "physical frame allocator exhausted"
-        );
-        let frame = self.next_free_page;
-        self.next_free_page += 1;
-        if let Some(slot) = crate::multitasking::task::live_kernel_stack_owner(frame) {
-            panic!(
-                "[pg] bump frame {} overlaps live kernel stack slot {}",
-                frame, slot
-            );
-        }
-        frame
-    }
+    pub fn alloc_phys_frame(&mut self) -> u32 { self.alloc_frame() }
 
     pub fn free_phys_frame(&mut self, frame: u32) {
-        let first_dynamic = FRAME_ALLOC_START >> 12;
-        if frame < first_dynamic || frame >= self.next_free_page {
-            return;
-        }
-        // `sys_munmap` only calls this after removing the last mapping to a
-        // userspace page. Keep a small duplicate guard anyway: a duplicated
-        // frame in this stack would later alias two unrelated virtual pages.
-        if !self.free_frames.iter().any(|&free| free == frame) {
-            self.free_frames.push(frame);
-        }
+        super::frames::release(frame, 1, false);
     }
 
     pub(crate) fn alloc_frame(&mut self) -> u32 {
-        if let Some(frame) = self.free_frames.pop() {
-            self.free_frames.retain(|&candidate| candidate != frame);
-            if let Some(slot) = crate::multitasking::task::live_kernel_stack_owner(frame) {
-                panic!(
-                    "[pg] reusable frame {} still belongs to live kernel stack slot {}",
-                    frame, slot
-                );
-            }
-            return frame;
-        }
-
-        // Guard: never hand out frames past detected physical RAM.
-        let max_page = detected_ram_bytes() >> 12;
-        let frame = self.next_free_page;
-        if frame >= max_page {
-            panic!(
-                "[pg] out of physical frames (next={}, max={}, reusable={})",
-                frame,
-                max_page,
-                self.free_frames.len()
-            );
-        }
-        self.next_free_page += 1;
-        if let Some(slot) = crate::multitasking::task::live_kernel_stack_owner(frame) {
-            panic!(
-                "[pg] allocated frame {} overlaps live kernel stack slot {}",
-                frame, slot
-            );
-        }
-        frame
+        self.alloc_contiguous_frames_aligned_below(1, 1, u32::MAX)
+            .unwrap_or_else(|e| panic!("[pg] physical frame allocation failed: {}", e))
     }
 
-    /// Allocate a physically contiguous frame run with an explicit alignment and
-    /// upper physical-page limit. `max_page_exclusive` is expressed in 4 KiB
-    /// pages, so a value of 0x100000 means the allocation must end below 4 GiB.
     pub(crate) fn alloc_contiguous_frames_aligned_below(
-        &mut self,
-        pages: u32,
-        align_pages: u32,
-        max_page_exclusive: u32,
+        &mut self, pages: u32, align_pages: u32, max_page_exclusive: u32,
     ) -> Result<u32, &'static str> {
-        if pages == 0 {
-            return Err("zero-sized physical allocation");
-        }
-        if align_pages == 0 || !align_pages.is_power_of_two() {
-            return Err("physical allocation alignment is not a power of two");
-        }
-
-        let hard_limit = (detected_ram_bytes() >> 12).min(max_page_exclusive);
-        if hard_limit == 0 || pages > hard_limit {
-            return Err("physical allocation exceeds DMA/address limit");
-        }
-
-        // First try the reusable frame list.  Look for a contiguous run and
-        // choose an aligned sub-run inside it.
-        self.free_frames.sort_unstable();
-        self.free_frames.dedup();
-        let mut run_start = 0usize;
-        while run_start < self.free_frames.len() {
-            let mut run_end = run_start + 1;
-            while run_end < self.free_frames.len()
-                && self.free_frames[run_end] == self.free_frames[run_end - 1] + 1
-            {
-                run_end += 1;
-            }
-
-            let first = self.free_frames[run_start];
-            let last_exclusive = self.free_frames[run_end - 1].saturating_add(1);
-            let aligned = first
-                .checked_add(align_pages - 1)
-                .map(|v| v & !(align_pages - 1))
-                .ok_or("physical allocation alignment overflow")?;
-            let alloc_end = aligned
-                .checked_add(pages)
-                .ok_or("physical allocation range overflow")?;
-
-            if aligned >= first && alloc_end <= last_exclusive && alloc_end <= hard_limit {
-                let start_index = run_start + (aligned - first) as usize;
-                let end_index = start_index + pages as usize;
-                for frame in aligned..alloc_end {
-                    if let Some(slot) = crate::multitasking::task::live_kernel_stack_owner(frame) {
-                        panic!(
-                            "[pg] contiguous reusable frame {} overlaps live kernel stack slot {}",
-                            frame, slot
-                        );
-                    }
-                }
-                self.free_frames.drain(start_index..end_index);
-                return Ok(aligned);
-            }
-
-            run_start = run_end;
-        }
-
-        // Bump allocation.  Frames skipped solely for alignment remain reusable.
-        let aligned = self
-            .next_free_page
-            .checked_add(align_pages - 1)
-            .map(|v| v & !(align_pages - 1))
-            .ok_or("physical allocation alignment overflow")?;
-        let end = aligned
-            .checked_add(pages)
-            .ok_or("physical allocation range overflow")?;
-        if end > hard_limit {
-            return Err("out of contiguous physical frames below address limit");
-        }
-
-        for frame in self.next_free_page..aligned {
-            self.free_frames.push(frame);
-        }
-        for frame in aligned..end {
+        let first = super::frames::alloc(pages, align_pages, max_page_exclusive, false)
+            .ok_or("out of aligned physical frames below address limit")?;
+        // Keep the existing stack ownership diagnostic outside the leaf lock.
+        for frame in first..first + pages {
             if let Some(slot) = crate::multitasking::task::live_kernel_stack_owner(frame) {
-                panic!(
-                    "[pg] contiguous bump frame {} overlaps live kernel stack slot {}",
-                    frame, slot
-                );
+                panic!("[pg] frame {} overlaps live kernel stack slot {}", frame, slot);
             }
         }
-        self.next_free_page = end;
-        Ok(aligned)
+        Ok(first)
     }
 
     /// Reserve a physically contiguous range, reusing a verified free run first.
@@ -901,59 +732,24 @@ impl PageManager {
         self.dir.setup_recursive(pd_phys);
         self.dir.switch(); // CR3 = our new PD
 
-        // Large-page window already covers low RAM. Do NOT 4K-map that range:
-        // the old loop called alloc_frame() while next_free_page was still 0
-        // and turned phys pages 0..N (including FB_INFO @ 0x5000) into page tables.
         let _ = kernel_end_virt;
-        self.next_free_page = FRAME_ALLOC_START >> 12;
-
-        // The PXE bootloader places the root disk after the fixed kernel heap,
-        // at RAMDISK_PHYS=0x02800000.
-        // That range can extend well beyond FRAME_ALLOC_START (0x02800000).
-        // Reserve it HERE, before any driver gets a chance to call alloc_frame().
-        //
-        // This is especially important for GPU/DMA drivers: the Intel Gen6
-        // framebuffer allocates backing RAM during early graphics init, which is
-        // earlier than filesystem::init_rootfs(). Reserving the ramdisk only in
-        // init_rootfs() is therefore too late and lets the framebuffer overwrite
-        // the ext2 image through GGTT mappings.
-        unsafe {
+        // Reserve the exact boot disk range before heap growth or drivers can
+        // consume any pages. The 28..40 MiB gap remains available with old PXE
+        // loaders that still place their disk at 40 MiB.
+        let ramdisk = unsafe {
             let bi = core::ptr::read_volatile(BOOTINFO_PHYS as *const BootInfo);
-            if bi.magic == BOOTINFO_MAGIC
-                && (bi.flags & 1) != 0
-                && bi.disk_phys != 0
-                && bi.disk_sectors != 0
-            {
-                let disk_end = bi.disk_phys as u64 + bi.disk_sectors as u64 * 512;
-                let end_page = ((disk_end + (PAGE_SIZE as u64 - 1)) / PAGE_SIZE as u64) as u32;
-                let max_page = detected_ram_bytes() >> 12;
-
-                if end_page > max_page {
-                    println!(
-                        "[pg] WARNING: boot ramdisk ends past detected RAM: end={:#x}, ram={:#x}",
-                        disk_end,
-                        detected_ram_bytes()
-                    );
-                } else if self.next_free_page < end_page {
-                    println!(
-                        "[pg] reserve boot ramdisk {:#x}..{:#x}: frames start {:#x} -> {:#x}",
-                        bi.disk_phys,
-                        disk_end,
-                        self.next_free_page << 12,
-                        end_page << 12
-                    );
-                    self.next_free_page = end_page;
-                }
-            }
-        }
-
-        println!(
-            "[pg] {}MiB RAM mapped ({} large pages), frames from phys {:#x} (page {})",
-            detected_ram_bytes() / (1024 * 1024),
-            large_page_count(),
-            FRAME_ALLOC_START,
-            self.next_free_page
-        );
+            if bi.magic == BOOTINFO_MAGIC && bi.flags & 1 != 0
+                && bi.disk_phys != 0 && bi.disk_sectors != 0 {
+                let end = bi.disk_phys as u64 + bi.disk_sectors as u64 * 512;
+                assert!(bi.disk_phys >= FRAME_ALLOC_START && end <= detected_ram_bytes() as u64,
+                    "boot ramdisk outside usable RAM or overlaps bootstrap heap");
+                Some((bi.disk_phys >> 12, ((end + 4095) / 4096) as u32))
+            } else { None }
+        };
+        super::frames::init(FRAME_ALLOC_START >> 12, detected_ram_bytes() >> 12, ramdisk);
+        println!("[pg] {} KiB managed RAM, {} free frames; bootstrap heap {} KiB",
+            detected_ram_bytes() / 1024, super::frames::free_pages(),
+            (super::allocator::BOOTSTRAP_END - super::allocator::BOOTSTRAP_START) / 1024);
 
         // Ensure PG is set (should already be from early bootstrap)
         self.dir.switch();
@@ -1214,11 +1010,7 @@ pub struct MemoryStats {
 /// while managed/free/used describe the currently direct-mapped allocator pool.
 pub fn memory_stats() -> MemoryStats {
     let managed_bytes = detected_ram_bytes() as u64;
-    let max_page = detected_ram_bytes() >> 12;
-    let pm = unsafe { PAGING.lock() };
-    let bump_free = max_page.saturating_sub(pm.next_free_page) as u64;
-    let recycled = pm.free_frames.len() as u64;
-    let free_bytes = (bump_free + recycled) * PAGE_SIZE as u64;
+    let free_bytes = super::frames::free_pages() as u64 * PAGE_SIZE as u64;
     let free_bytes = free_bytes.min(managed_bytes);
     MemoryStats {
         total_kib: installed_ram_mib() as u64 * 1024,

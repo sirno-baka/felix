@@ -745,6 +745,27 @@ impl Filesystem for FatFs {
         })
         .unwrap_or(0)
     }
+
+    fn truncate(&mut self, inode: u32, length: u64) -> bool {
+        let Some(path) = self.path_for_inode(inode) else { return false; };
+        let Some((parent, name)) = parent_and_name(&path) else { return false; };
+        self.with_fs(|fs| {
+            let mut dir=fs.root_dir();
+            for c in &parent { dir=match dir.open_dir(*c){Ok(d)=>d,Err(_)=>return false}; }
+            let mut file=match dir.open_file(name){Ok(f)=>f,Err(_)=>return false};
+            let old=file.seek(SeekFrom::End(0)).unwrap_or(0);
+            if length<old {
+                if file.seek(SeekFrom::Start(length)).is_err() || file.truncate().is_err(){return false;}
+            } else if length>old {
+                if file.seek(SeekFrom::Start(length-1)).is_err() || file.write_all(&[0]).is_err(){return false;}
+            }
+            file.flush().is_ok()
+        }).unwrap_or(false)
+    }
+
+    fn sync(&mut self, inode: u32) -> bool {
+        self.path_for_inode(inode).is_some()
+    }
 }
 
 pub fn boxed_fat(disk: Arc<Mutex<dyn BlockDevice>>) -> Option<Box<dyn Filesystem>> {

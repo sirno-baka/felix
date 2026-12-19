@@ -1,6 +1,7 @@
 use super::types::*;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
+use smoltcp::wire::IpEndpoint;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SocketState {
@@ -19,12 +20,16 @@ pub struct Socket {
     pub ty: u16,
     pub protocol: u8,
     pub state: SocketState,
-    pub local_addr: Option<SockAddrIn>,
-    pub peer_addr: Option<SockAddrIn>,
+    pub local_addr: Option<IpEndpoint>,
+    pub peer_addr: Option<IpEndpoint>,
     pub backlog: usize,
     pub accept_queue: VecDeque<usize>,
     pub rx_buf: Vec<u8>,
     pub tx_buf: Vec<u8>,
+    pub read_shutdown: bool,
+    pub reuse_addr: bool,
+    pub keep_alive: bool,
+    pub pending_error: i32,
     pub owner: usize, // task slot
 }
 
@@ -42,6 +47,10 @@ impl Socket {
             accept_queue: VecDeque::new(),
             rx_buf: Vec::new(),
             tx_buf: Vec::new(),
+            read_shutdown: false,
+            reuse_addr: false,
+            keep_alive: false,
+            pending_error: 0,
             owner,
         }
     }

@@ -1,3 +1,4 @@
+.DEFAULT_GOAL := all
 UNAME := $(shell uname)
 
 # Custom JSON targets used by the kernel/boot/userspace are no_std and need
@@ -41,12 +42,24 @@ endif
 
 # Native userspace = every apps/<name> except applications already migrated to std userspace.
 NATIVE_APPS := $(sort $(filter-out filemanager,$(patsubst apps/%/Cargo.toml,%,$(wildcard apps/*/Cargo.toml))))
+POPUGOS_SDK ?= ../popugos-sdk
+export FELIX_RUNTIME_DIR := $(abspath $(POPUGOS_SDK)/.state/runtime/i686-unknown-popugos)
+
+.PHONY: runtime
+runtime:
+	@$(MAKE) -C $(POPUGOS_SDK) runtime
+
+KERNEL_FEATURES ?=
+KERNEL_FEATURE_ARGS = $(if $(KERNEL_FEATURES),--features $(KERNEL_FEATURES),)
+
 STD_RUNTIME_APPS := reqwest-smoke tokio-smoke netbench telnetd twitch-radio ui-smoke filemanager rhai rhai-ide taskpanel startmenu
+# The rhai executable belongs to felix-rhai, not the upstream rhai crate.
+STD_RUNTIME_PACKAGES := $(patsubst rhai,felix-rhai,$(STD_RUNTIME_APPS))
 ROOTFS_FILES := $(shell find rootfs -type f ! -name README ! -name '.gitkeep' 2>/dev/null)
 
 .PHONY: all
 all: get-deps build objcopy image
-	@echo "Felix has been successfully built!"
+	@echo "Popug OS has been successfully built!"
 
 .PHONY: get-deps
 get-deps:
@@ -63,14 +76,14 @@ ifeq ($(UNAME), Linux)
 endif
 
 .PHONY: build
-build:
+build: runtime
 	@export RUSTFLAGS='--cfg test_disabled --cfg getrandom_backend=\"custom\" -Awarnings'docker
 
-	@echo "Building Felix..."
+	@echo "Building Popug OS..."
 	@echo "  native apps: $(NATIVE_APPS)"
 	@cargo build $(BUILD_STD_FLAGS) --target=x86_16-felix.json --package=felix-boot --release -Z json-target-spec
 	@cargo build $(BUILD_STD_FLAGS) --target=x86_16-felix.json --package=felix-bootloader --release -Z json-target-spec
-	@cargo build $(BUILD_STD_FLAGS) --target=x86_32-felix.json --package=felix-kernel -Z json-target-spec
+	@cargo build $(BUILD_STD_FLAGS) --target=x86_32-felix.json --package=felix-kernel $(KERNEL_FEATURE_ARGS) -Z json-target-spec
 	@#cargo build $(BUILD_STD_FLAGS) --target=x86_32-felix.json --package=felix-kernel --release -Z json-target-spec
 	@for p in $(NATIVE_APPS); do \
 		echo "  cargo build $$p"; \
@@ -79,7 +92,7 @@ build:
 
 .PHONY: objcopy
 objcopy:
-	@echo "Copying Felix..."
+	@echo "Copying Popug OS..."
 	@mkdir -p build/apps
 	@$(OBJCOPY) -I elf32-i386 -O binary -S --strip-all \
         target/x86_16-felix/release/felix-boot build/boot.bin
@@ -141,9 +154,9 @@ floppy-image:
 .PHONY: std-runtime-apps
 std-runtime-apps:
 	@echo "Building std runtime apps: $(STD_RUNTIME_APPS)"
-	@cargo +popugos $(STD_APPS_CONFIG_ARG) build --manifest-path std-apps/Cargo.toml --target i686-unknown-popugos --release $(addprefix -p ,$(STD_RUNTIME_APPS))
+	@cargo +popugos $(STD_APPS_CONFIG_ARG) build --manifest-path std-apps/Cargo.toml --target i686-unknown-popugos --release $(addprefix -p ,$(STD_RUNTIME_PACKAGES))
 	@mkdir -p rootfs/bin
-	@for p in $(STD_RUNTIME_APPS); do \
+	@set -e; for p in $(STD_RUNTIME_APPS); do \
 		cp -f std-apps/target/i686-unknown-popugos/release/$$p rootfs/bin/$$p; \
 		echo "  → rootfs/bin/$$p"; \
 	done
@@ -170,7 +183,9 @@ image: std-runtime-apps std-twitch-radio-sse2
 	@dd if=build/rootfs.img of=build/disk.img bs=512 seek=2048 conv=notrunc status=none
 	@$(SFDISK) build/disk.img < disk.layout
 	@$(SFDISK) --list build/disk.img
-	@mkdir -p pxe/assets/felix
+	@mkdir -p pxe/assets/popug-os pxe/assets/felix
+	@cp -f build/disk.img pxe/assets/popug-os/disk.img 2>/dev/null || true
+	@# Keep the legacy path for existing PXE configurations.
 	@cp -f build/disk.img pxe/assets/felix/disk.img 2>/dev/null || true
 	@cp -f build/disk.img pxe/assets/disk.img 2>/dev/null || true
 	@rm -f build/rootfs.img
@@ -179,13 +194,13 @@ image: std-runtime-apps std-twitch-radio-sse2
 
 .PHONY: clean
 clean:
-	@echo "Cleaning Felix..."
+	@echo "Cleaning Popug OS..."
 	@cargo clean
 	@rm -rf build
 
 .PHONY: run-floppy
 run-floppy: all floppy-image
-	@echo "Running Felix..."
+	@echo "Running Popug OS..."
 	@killall qemu-system-i386 || true
 	@qemu-system-i386 \
        -drive file=build/floppy.img,index=0,format=raw,if=floppy \
@@ -214,7 +229,7 @@ usb-image:
 
 .PHONY: run
 run: all usb-image
-	@echo "Running Felix from HDD image..."
+	@echo "Running Popug OS from HDD image..."
 	@killall qemu-system-i386 || true
 	@qemu-system-i386 \
 		-drive file=build/disk.img,index=0,media=disk,format=raw,if=ide \
@@ -253,7 +268,7 @@ smoke: std-thread-smoke std-tokio-smoke all usb-image
 	} > build/smoke-init.conf
 	@$(E2CP) -p build/smoke-init.conf build/smoke-rootfs.img:/etc/init.conf
 	@dd if=build/smoke-rootfs.img of=build/smoke-disk.img bs=512 seek=2048 conv=notrunc status=none
-	@echo "Running Felix smoke test..."
+	@echo "Running Popug OS smoke test..."
 	@rm -f build/smoke.log
 	@set +e; \
 		timeout 45s qemu-system-i386 \
@@ -262,7 +277,7 @@ smoke: std-thread-smoke std-tokio-smoke all usb-image
 			-netdev user,id=net0 \
 			-device rtl8139,netdev=net0,mac=52:54:00:12:34:56 \
 			-device pci-ohci,id=ohci \
-			-device AC97 \
+			-audiodev none,id=smoke-audio -device AC97,audiodev=smoke-audio \
 			-smp 3 \
 			-drive if=none,id=usbstick,format=raw,file=build/usb.img \
 			-device usb-storage,bus=ohci.0,drive=usbstick \
@@ -282,7 +297,7 @@ smoke: std-thread-smoke std-tokio-smoke all usb-image
 		exit 1; \
 	fi
 	@grep -q '\[!\] init spawned as pid=1' build/smoke.log || { echo "smoke: PID 1 was not spawned"; tail -n 160 build/smoke.log; exit 1; }
-	@grep -q 'Felix init: service manager pid=1' build/smoke.log || { echo "smoke: userspace init did not run as PID 1"; tail -n 160 build/smoke.log; exit 1; }
+	@grep -q 'Popug OS init: service manager pid=1' build/smoke.log || { echo "smoke: userspace init did not run as PID 1"; tail -n 160 build/smoke.log; exit 1; }
 	@grep -q '\[smp\] 3 processor(s) online' build/smoke.log || { echo "smoke: SMP did not bring 3 CPUs online"; tail -n 160 build/smoke.log; exit 1; }
 	@grep -q 'selftest: OK device-irqs' build/smoke.log || { echo "smoke: DMA/IRQ selftest failed"; tail -n 160 build/smoke.log; exit 1; }
 	@grep -q 'selftest: NIC shared IRQ observed' build/smoke.log || { echo "smoke: NIC IRQ was not observed"; tail -n 160 build/smoke.log; exit 1; }
@@ -302,7 +317,7 @@ smoke: std-thread-smoke std-tokio-smoke all usb-image
 
 .PHONY: debug
 debug: all usb-image
-	@echo "Debugging Felix..."
+	@echo "Debugging Popug OS..."
 	@killall qemu-system-i386 || true
 	@qemu-system-i386 \
 		-drive file=build/disk.img,index=0,media=disk,format=raw,if=ide \
@@ -316,3 +331,29 @@ debug: all usb-image
                  -drive if=none,id=usbstick,format=raw,file=/media/sirno/b68c5baf-cda7-4901-a031-5acf01621548/Torrent/win98drvXP.img \
                  -device usb-storage,bus=ohci.0,drive=usbstick \
 		-m 512M -s -S &
+
+# Allocation cores on the host, then real 32-bit growth/reclaim and boot tests.
+.PHONY: memory-test smoke-memory
+memory-test:
+	@mkdir -p build
+	@rustc --edition=2021 --test tests/memory.rs -o build/memory-tests
+	@build/memory-tests
+
+smoke-memory: KERNEL_FEATURES = memory-selftest
+smoke-memory: memory-test all
+	@python3 tests/lowmem_boot.py
+
+.PHONY: runtime-test std-runtime-smoke smoke-runtime
+runtime-test:
+	@bash $(POPUGOS_SDK)/scripts/test-runtime.sh
+
+std-runtime-smoke: runtime
+	@cargo +popugos $(STD_APPS_CONFIG_ARG) build --manifest-path std-apps/Cargo.toml --target i686-unknown-popugos --release -p runtime-smoke
+	@bash $(POPUGOS_SDK)/scripts/build-runtime-smoke.sh
+	@mkdir -p rootfs/bin rootfs/tmp
+	@cp std-apps/target/i686-unknown-popugos/release/runtime-smoke rootfs/bin/
+	@cp $(FELIX_RUNTIME_DIR)/bin/runtime-c-smoke $(FELIX_RUNTIME_DIR)/bin/libc-smoke rootfs/bin/
+
+smoke-runtime: runtime-test std-runtime-smoke all usb-image
+	@python3 tests/runtime_symbols.py
+	@python3 tests/lowmem_boot.py --skip-kernel-selftest --runtime

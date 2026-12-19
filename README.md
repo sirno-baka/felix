@@ -1,8 +1,8 @@
-# Felix OS
+# Popug OS
 
-Felix is an experimental **32-bit x86 (IA-32) operating system written from scratch in Rust**.
+Popug OS is an experimental **32-bit x86 (IA-32) operating system written from scratch in Rust**.
 
-The kernel and most of the system are `#![no_std]`. Felix boots through a custom BIOS boot chain, runs a higher-half kernel, has its own paging, process model, VFS, device drivers, a software window compositor, and native ELF userspace.
+The kernel and most of the system are `#![no_std]`. Popug OS boots through a custom BIOS boot chain, runs a higher-half kernel, has its own paging, process model, VFS, device drivers, a software window compositor, and native ELF userspace.
 
 The project is developed against both **QEMU** and real legacy hardware, especially the **Sony VAIO PCG-C1MAH / C1M generation**.
 
@@ -50,7 +50,7 @@ The project is developed against both **QEMU** and real legacy hardware, especia
 | Kernel physical load | `0x01000000` |
 | Kernel virtual base | `0xC1000000` |
 | Paging | x86 paging with 4 MiB PSE kernel mappings + 4 KiB user/MMIO pages |
-| RAM detection | BootInfo / BIOS E801 / CMOS fallback, clamped to 64 MiB..1 GiB |
+| RAM detection | BootInfo / BIOS E820 / E801 / CMOS; page-aligned usable RAM, up to 1020 MiB direct-mapped |
 | Scheduler | Preemptive round-robin across BSP and APs for processes and threads |
 | PIT frequency | Currently 200 Hz |
 | Task limit | 32 scheduler slots, slot 0 is idle; processes may contain native threads |
@@ -216,10 +216,10 @@ The bootloader contains support for detecting PXE/iPXE remnants and can copy the
 Current default RAM-disk physical base:
 
 ```text
-0x02000000
+0x02800000
 ```
 
-This path is experimental; see the memory-layout limitation later in this document because this legacy address currently overlaps the fixed kernel heap reservation.
+The exact RAM-disk range is reserved before the shared frame pool becomes available. A full 64 MiB disk image does not fit on a machine with 64 MiB RAM; use IDE/ATA disk-backed rootfs for low-memory boot. PXE/USB whole-disk hydration still needs enough RAM for both the image and the running system.
 
 ## VESA hand-off
 
@@ -303,11 +303,11 @@ These tables describe the **current implementation**, not a permanent ABI. Some 
 | `0x00090000` | Approximate bootloader protected-mode stack top |
 | `0x00200000` | Early temporary page directory used during the higher-half transition |
 | `0x01000000..0x017FFFFF` | Reserved physical kernel image window |
-| `0x01800000..0x027FFFFF` | Fixed 16 MiB kernel heap backing |
-| `0x02000000..` | Legacy PXE RAM-disk base — **currently overlaps part of the fixed heap reservation; experimental** |
-| `0x02800000..RAM_END` | Frame allocator: page tables, task stacks, user pages, surfaces, etc. |
+| `0x01800000..0x01BFFFFF` | 4 MiB bootstrap kernel heap |
+| `0x01C00000..RAM_END` | Shared frame pool: dynamic heap, page tables, task stacks, user pages and DMA |
+| `0x02800000..` | Optional boot RAM disk, excluded from the pool using its actual size |
 
-Physical RAM used by the paging subsystem is detected at runtime, aligned to 4 MiB and clamped to a current practical range of **64 MiB to 1 GiB**.
+Usable RAM is detected at runtime and rounded down to complete 4 KiB frames. The direct map uses enough 4 MiB pages to cover it, but its rounded tail is never allocated. The current ceiling is **1020 MiB**: the final 4 MiB of higher-half VA is occupied by recursive page tables. RAM below 64 MiB is no longer artificially rounded up. The bootstrap layout still requires more than 28 MiB; the tested minimum for the normal service set is 64 MiB.
 
 ## Virtual address map
 
@@ -323,8 +323,8 @@ Physical RAM used by the paging subsystem is detected at runtime, aligned to 4 M
 | `0xC0000000` | Higher-half physical-memory offset |
 | `0xC1000000` | Kernel image virtual start (`0x01000000 + 0xC0000000`) |
 | roughly `0xC1200000..0xC1600000` | Historical/boot kernel-stack area; stack grows downward |
-| `0xC1800000..0xC27FFFFF` | 16 MiB kernel heap |
-| `0xC2800000` | Kernel heap end |
+| `0xC1800000..0xC1BFFFFF` | 4 MiB bootstrap heap |
+| Direct-map addresses above `0xC1C00000` | Additional heap runs obtained from the shared frame pool |
 | `0xD0000000` | Permanent VESA LFB mapping |
 | `0xD1000000` | ATI Mobility Radeon M6 MMIO mapping |
 | `0xE0000000` | PCMCIA/CardBus controller MMIO window in current layout |
@@ -383,33 +383,50 @@ This shared higher-half design is important: kernel heap, framebuffer and device
 
 ## Kernel heap
 
-The kernel global allocator owns:
+The global allocator starts with a 4 MiB bootstrap arena at physical
+`0x01800000..0x01C00000`. Its intrusive, address-ordered free list splits aligned
+allocations and coalesces adjacent free blocks. If necessary it acquires contiguous
+page runs from the shared frame pool through the existing direct map. Small growth
+requests prefer 256 KiB batches and retry the exact size if that batch cannot fit.
+Fully free pages outside the bootstrap arena are returned to the pool; partial
+pages remain reusable in the heap. No fixed 16 MiB heap limit remains.
 
-```text
-virt 0xC1800000..0xC2800000
-phys 0x01800000..0x02800000
-size 16 MiB
-```
-
-It combines:
-
-- a bump pointer for new storage;
-- a free-list for returned blocks;
-- interrupt exclusion around allocator critical sections.
-
-The allocator is intentionally kept away from the boot/kernel stack area.
+The IRQ-safe heap lock may acquire the independent frame-pool lock, never `PAGING`
+or the resource registry. This allows page-table and resource operations to allocate
+heap metadata without recursive allocator calls or inverted locks. Dynamic heap
+ownership lives in the frame pool rather than a heap-allocated resource list.
 
 ## Physical frame allocator
 
-The frame allocator begins at:
+Physical pages beginning at `0x01C00000` are tracked by static bitmaps for free,
+eligible and heap-owned frames. They require 96 KiB for the maximum 1 GiB frame
+index space and do not use `Vec` or any kernel heap allocation. Boot-reserved pages
+cannot be freed; ordinary page teardown cannot free heap-owned pages. Contiguous
+allocations honor alignment and DMA address limits and reuse freed ranges.
 
-```text
-phys 0x02800000
+`/proc/meminfo` reads the shared pool, including heap growth and reclaim. The
+bootstrap/kernel reservations remain in used memory. Full-map highmem support and
+graceful recovery at every physical-OOM call site are separate work; some existing
+VM callers still panic on exhaustion.
+
+## Low-memory regression tests
+
+```sh
+make memory-test   # host tests of the same frame/heap allocation cores
+make smoke-memory  # one image at 64M (1 and 3 CPUs), 128M, 256M, 1G
+make smoke         # existing SMP, device IRQ, reclaim, std::thread and Tokio suite
 ```
 
-It is currently a monotonic/bump allocator.
+`smoke-memory` enables the opt-in `memory-selftest` kernel feature: it allocates,
+touches and releases a 17 MiB aligned heap block while holding `PAGING`, checking
+that all dynamic pages return. The boot harness verifies normal PID 1 services,
+terminal/shell, DHCP and actual commands over a loopback-forwarded telnet session.
+Logs, memory counters and VGA screenshots are saved in `build/lowmem-*`. QEMU
+uses disk snapshots. `make all` restores a normal image without the boot selftest.
 
-`free_phys_frame()` does not yet recycle frames, so page-table, task and mapping churn consumes physical memory until reboot.
+PID 1 spawns services directly from VFS paths instead of retaining ELF buffers in
+its userspace heap. AP bootstrap stacks are allocated only for discovered CPUs.
+Task kernel-stack sizes and normal GUI buffering are unchanged.
 
 ## User heap
 
@@ -1346,8 +1363,10 @@ ifconfig IP/PREFIX [GATEWAY]
 ## Socket limitations
 
 TCP client and listener paths include blocking/nonblocking connect, listen and
-`accept4`. Several less common BSD/Linux socket options and syscall variants
-remain unimplemented; Felix does not claim complete POSIX socket compatibility.
+`accept4`. libc also exposes anonymous `AF_UNIX` stream socket pairs and IPv6
+TCP/UDP address handling with an automatic link-local address. Several less
+common BSD/Linux socket options and syscall variants remain unimplemented;
+Popug OS does not claim complete POSIX socket compatibility.
 
 ---
 
@@ -1623,4 +1642,19 @@ When changing memory mappings, also remember that device MMIO and the framebuffe
 
 ---
 
-Felix is experimental by design, but the current tree already boots into a graphical userspace, runs native ELF applications, mounts ext2/FAT media, performs real USB Mass Storage hotplug on legacy hardware, and provides enough kernel/userspace infrastructure to continue growing into a much more complete small operating system.
+Popug OS is experimental by design, but the current tree already boots into a graphical userspace, runs native ELF applications, mounts ext2/FAT media, performs real USB Mass Storage hotplug on legacy hardware, and provides enough kernel/userspace infrastructure to continue growing into a much more complete small operating system.
+
+### Shared C/Rust userspace runtime
+
+Popug OS std and native compatibility library use the SDK's `libfelixrt.a`:
+Newlib libc/libm plus the Popug OS syscall, heap, errno, TLS and pthread port. C and Rust share one
+allocator per process, the environment and per-thread runtime state. Small
+objects share 16 KiB arenas; empty arenas are returned to the kernel.
+
+Rebuild the SDK with `make fresh` after changing the runtime, clean the two
+std-apps target caches, then build Popug OS. `POPUGOS_SDK` defaults to
+`../popugos-sdk`. The SDK's `bin/popugos-cc` builds static C executables.
+`make runtime-test` checks the allocator with sanitizers; `make smoke-runtime`
+checks mixed C/Rust ownership, errno, TLS, pthreads, stdio, math, files and TCP
+in the low-memory QEMU matrix. See the SDK's `runtime/README.md` for the supported
+surface, build instructions and current kernel/POSIX limitations.

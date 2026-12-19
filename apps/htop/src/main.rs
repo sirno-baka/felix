@@ -146,7 +146,7 @@ fn draw(previous: &[CpuTimes], current: &[CpuTimes]) {
     let processes = read_processes();
 
     print!("\x1b[2J\x1b[H");
-    println!("Felix htop   CPUs: {}   Processes: {}   Ctrl+C: exit", count, processes.len());
+    println!("Popug OS htop   CPUs: {}   Processes: {}   Ctrl+C: exit", count, processes.len());
     println!("CPU {} {:>3}.{}%", bar(overall, 32), overall / 10, overall % 10);
 
     for base in (0..count).step_by(8) {

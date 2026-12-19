@@ -1148,17 +1148,13 @@ impl Ext2 {
             return false;
         }
 
-        // Это обычный файл — удаляем
-        let name = match path.strip_prefix('/') {
-            Some(n) if !n.contains('/') => n,
-            _ => {
-                println!("[EXT2] rm: only root files supported for now");
-                return false;
-            }
+        let Some((parent_path, name)) = self.split_path(path) else {
+            return false;
         };
-
-        if !self.remove_dir_entry(2, name) {
-            println!("[EXT2] Failed to remove directory entry");
+        let Some(parent) = self.resolve_path(&parent_path) else {
+            return false;
+        };
+        if !self.remove_dir_entry(parent, &name) {
             return false;
         }
 
@@ -1928,6 +1924,42 @@ impl crate::filesystem::Filesystem for Ext2 {
         }
         self.write_inode(inode_num, &inode);
         written
+    }
+
+    fn truncate(&mut self, inode_num: u32, length: u64) -> bool {
+        let max_blocks = 12usize + self.block_size as usize / 4;
+        let max_size = max_blocks.saturating_mul(self.block_size as usize);
+        let Ok(length) = usize::try_from(length) else { return false; };
+        if length > max_size { return false; }
+        let Some(mut data) = self.read_file_by_inode(inode_num) else { return false; };
+        data.resize(length, 0);
+        self.write_file_by_inode(inode_num, &data)
+    }
+
+    fn sync(&mut self, inode_num: u32) -> bool {
+        // Ext2 writes data blocks and inode metadata synchronously.
+        self.metadata_by_inode(inode_num).is_some()
+    }
+
+    fn chmod(&mut self, inode_num: u32, mode: u32) -> bool {
+        if !self.mounted || inode_num == 0 || mode & !0o7777 != 0 { return false; }
+        let mut inode = self.read_inode(inode_num);
+        if inode.i_mode == 0 { return false; }
+        inode.i_mode = (inode.i_mode & 0xf000) | mode as u16;
+        inode.i_ctime = (crate::time::realtime_ms() / 1000) as u32;
+        self.write_inode(inode_num, &inode);
+        true
+    }
+
+    fn chown(&mut self, inode_num: u32, uid: u32, gid: u32) -> bool {
+        if !self.mounted || inode_num == 0 || uid > u16::MAX as u32 || gid > u16::MAX as u32 { return false; }
+        let mut inode = self.read_inode(inode_num);
+        if inode.i_mode == 0 { return false; }
+        inode.i_uid = uid as u16;
+        inode.i_gid = gid as u16;
+        inode.i_ctime = (crate::time::realtime_ms() / 1000) as u32;
+        self.write_inode(inode_num, &inode);
+        true
     }
 }
 

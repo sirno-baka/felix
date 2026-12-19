@@ -81,6 +81,30 @@ fn take_pitch(banked: u16, linear: u16, w: u16, bpp: u8) -> u16 {
     }
 }
 
+// M6 native takeover preserves BIOS LVDS/FP state. Its tested starting
+// mode is 800x600; selecting 1280x1024 first leaves different panel state.
+// Probe IDs only (no BAR sizing or changes to PCI device configuration).
+fn has_ati_m6() -> bool {
+    for bus in 0..=255u8 {
+        for dev in 0..32u8 {
+            for func in 0..8u8 {
+                let id = crate::pci_config_read(bus, dev, func, 0);
+                if id & 0xffff == 0xffff {
+                    if func == 0 { break; }
+                    continue;
+                }
+                if id == 0x4c59_1002 {
+                    return true;
+                }
+                if func == 0 && crate::pci_config_read(bus, dev, 0, 0x0c) & 0x0080_0000 == 0 {
+                    break;
+                }
+            }
+        }
+    }
+    false
+}
+
 pub unsafe fn init_vesa() -> bool {
     let vbe = 0x6000 as *mut VbeInfoBlock;
     let mi = 0x6200 as *mut ModeInfoBlock;
@@ -191,6 +215,17 @@ pub unsafe fn init_vesa() -> bool {
                 safe_mode = mode;
             }
         }
+    }
+
+    // PCG-C1MAH's native M6 driver was calibrated from the BIOS 800x600
+    // mode. The general wide-mode search also admits 1280x1024 now, so try
+    // the known-good starting mode first on this GPU only. If unavailable,
+    // retain the existing fallback search rather than leaving no display.
+    if safe_mode != 0 && has_ati_m6()
+        && set_mode(safe_mode, mi, &mut best) && best.width == 800 && best.height == 600
+    {
+        core::ptr::write_volatile(FB_INFO_PHYS as *mut FramebufferInfo, best);
+        return true;
     }
 
     if wide_mode != 0 && set_mode(wide_mode, mi, &mut best) && best.width >= 1280

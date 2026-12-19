@@ -49,6 +49,18 @@ pub trait Filesystem: Send + Sync {
     fn resolve_path(&self, path: &str) -> Option<u32>;
     fn read_at(&self, inode: u32, offset: u64, buf: &mut [u8]) -> usize;
     fn write_at(&mut self, inode: u32, offset: u64, buf: &[u8]) -> usize;
+    fn truncate(&mut self, _inode: u32, _length: u64) -> bool {
+        false
+    }
+    fn sync(&mut self, _inode: u32) -> bool {
+        false
+    }
+    fn chmod(&mut self, _inode: u32, _mode: u32) -> bool {
+        false
+    }
+    fn chown(&mut self, _inode: u32, _uid: u32, _gid: u32) -> bool {
+        false
+    }
     fn is_mounted(&self) -> bool;
 
     /// Backend metadata. Mode includes both file type and permission bits.
@@ -271,6 +283,28 @@ impl Vfs {
         Some(meta)
     }
 
+    pub fn chmod_inode(&self, global_inode: u32, mode: u32) -> bool {
+        let mut inner = self.inner.lock();
+        let fs_id = (global_inode >> 24) as u8;
+        let local_inode = global_inode & 0x00ff_ffff;
+        if fs_id == 0 {
+            inner.root_fs.as_mut().is_some_and(|fs| fs.chmod(local_inode, mode))
+        } else {
+            inner.mounts.iter_mut().find(|m| m.fs_id == fs_id).is_some_and(|m| m.fs.chmod(local_inode, mode))
+        }
+    }
+
+    pub fn chown_inode(&self, global_inode: u32, uid: u32, gid: u32) -> bool {
+        let mut inner = self.inner.lock();
+        let fs_id = (global_inode >> 24) as u8;
+        let local_inode = global_inode & 0x00ff_ffff;
+        if fs_id == 0 {
+            inner.root_fs.as_mut().is_some_and(|fs| fs.chown(local_inode, uid, gid))
+        } else {
+            inner.mounts.iter_mut().find(|m| m.fs_id == fs_id).is_some_and(|m| m.fs.chown(local_inode, uid, gid))
+        }
+    }
+
     pub fn rename(&self, old_path: &str, new_path: &str) -> Result<(), RenameError> {
         let mut inner = self.inner.lock();
         let old_path = normalize_dir_path(old_path);
@@ -351,6 +385,28 @@ impl Vfs {
             return mount.fs.write_at(local_inode, offset, buf);
         }
         0
+    }
+
+    pub fn truncate(&self, global_inode: u32, length: u64) -> bool {
+        let mut inner = self.inner.lock();
+        let fs_id = (global_inode >> 24) as u8;
+        let local_inode = global_inode & 0x00ff_ffff;
+        if fs_id == 0 {
+            inner.root_fs.as_mut().is_some_and(|fs| fs.truncate(local_inode, length))
+        } else {
+            inner.mounts.iter_mut().find(|m| m.fs_id == fs_id).is_some_and(|m| m.fs.truncate(local_inode, length))
+        }
+    }
+
+    pub fn sync(&self, global_inode: u32) -> bool {
+        let mut inner = self.inner.lock();
+        let fs_id = (global_inode >> 24) as u8;
+        let local_inode = global_inode & 0x00ff_ffff;
+        if fs_id == 0 {
+            inner.root_fs.as_mut().is_some_and(|fs| fs.sync(local_inode))
+        } else {
+            inner.mounts.iter_mut().find(|m| m.fs_id == fs_id).is_some_and(|m| m.fs.sync(local_inode))
+        }
     }
 
     /// Atomic O_APPEND primitive. EOF lookup and write happen while holding the

@@ -13,7 +13,7 @@ use taffy::prelude::{Dimension, LengthPercentageAuto};
 const PANEL_H: u32 = 42;
 const MENU_W: u32 = 230;
 const MENU_H: u32 = 250;
-const MENU_TITLE: &str = "Felix Start Menu";
+const MENU_TITLE: &str = "Popug OS Start Menu";
 
 #[derive(Clone, Copy, Debug)]
 enum Action {
@@ -48,7 +48,7 @@ fn run() -> Result<(), WindowError> {
         s.padding = taffy::geometry::Rect::length(7.0);
     });
 
-    let title = ui.label(root, "Felix");
+    let title = ui.label(root, "Popug OS");
     if let Some(node) = ui.node_of(title) {
         ui.style(node, |s| {
             s.size.height = Dimension::length(24.0);

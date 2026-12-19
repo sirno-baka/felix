@@ -258,6 +258,10 @@ fn close_task_fds(slot: i8) {
                 PipeEnd::Read => crate::pipe::pipe_close_reader(pipe_id),
                 PipeEnd::Write => crate::pipe::pipe_close_writer(pipe_id),
             },
+            FileDescriptor::UnixSocket { read_pipe, write_pipe } => {
+                crate::pipe::pipe_close_reader(read_pipe);
+                crate::pipe::pipe_close_writer(write_pipe);
+            }
             FileDescriptor::Socket { socket_id } => {
                 crate::net::stack::defer_remove_handle(socket_id);
                 crate::net::SOCKET_TABLE.lock().free(socket_id);
@@ -293,7 +297,7 @@ pub fn deliver_pending(esp: u32) -> u32 {
             let slot = TASK_MANAGER.process_slot(thread_slot as usize) as i8;
 
             let pending = match TASK_MANAGER.tasks[slot as usize].as_ref() {
-                Some(t) if t.pending_signals != 0 && t.running && !t.zombie => t.pending_signals,
+                Some(t) if t.pending_signals & !t.blocked_signals != 0 && t.running && !t.zombie => t.pending_signals & !t.blocked_signals,
                 _ => return esp_or_current(esp),
             };
 
@@ -360,7 +364,7 @@ fn deliver_pending_after_switch(esp: u32) -> u32 {
         }
         let slot = TASK_MANAGER.process_slot(thread_slot as usize) as i8;
         let pending = match TASK_MANAGER.tasks[slot as usize].as_ref() {
-            Some(t) if t.pending_signals != 0 && t.running && !t.zombie => t.pending_signals,
+            Some(t) if t.pending_signals & !t.blocked_signals != 0 && t.running && !t.zombie => t.pending_signals & !t.blocked_signals,
             _ => return esp,
         };
         let fatal = pending & DEFAULT_TERMINATE;
@@ -370,7 +374,7 @@ fn deliver_pending_after_switch(esp: u32) -> u32 {
             return TASK_MANAGER.schedule(esp as *mut CPUState) as u32;
         }
         if let Some(ref mut t) = TASK_MANAGER.tasks[slot as usize] {
-            t.pending_signals = 0;
+            t.pending_signals &= t.blocked_signals;
         }
         esp
     }

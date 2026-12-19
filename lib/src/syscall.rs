@@ -1,27 +1,28 @@
 use alloc::vec::Vec;
 use core::arch::asm;
 
-// Должны совпадать с kernel/src/syscalls/mod.rs
+// Common syscall numbers come from the SDK ABI. Device-specific extensions
+// below must also match kernel/src/syscalls/mod.rs.
 pub const SYS_EXIT: u32 = 1;
-pub const SYS_READ: u32 = 3;
-pub const SYS_WRITE: u32 = 4;
-pub const SYS_OPEN: u32 = 5;
-pub const SYS_CLOSE: u32 = 6;
+pub const SYS_READ: u32 = crate::abi::SYS_READ;
+pub const SYS_WRITE: u32 = crate::abi::SYS_WRITE;
+pub const SYS_OPEN: u32 = crate::abi::SYS_OPEN;
+pub const SYS_CLOSE: u32 = crate::abi::SYS_CLOSE;
 
-pub const SYS_MKDIR: u32 = 39;
-pub const SYS_RMDIR: u32 = 40;
-pub const SYS_UNLINK: u32 = 10;
+pub const SYS_MKDIR: u32 = crate::abi::SYS_MKDIR;
+pub const SYS_RMDIR: u32 = crate::abi::SYS_RMDIR;
+pub const SYS_UNLINK: u32 = crate::abi::SYS_UNLINK;
 pub const SYS_EXECVE: u32 = 11;
-pub const SYS_CHDIR: u32 = 12;
-pub const SYS_SPAWN: u32 = 0xF000;
-pub const SYS_SPAWN_PATH: u32 = 0xF002;
+pub const SYS_CHDIR: u32 = crate::abi::SYS_CHDIR;
+pub const SYS_SPAWN: u32 = crate::abi::SYS_SPAWN;
+pub const SYS_SPAWN_PATH: u32 = crate::abi::SYS_SPAWN_PATH;
 pub const SYS_REBOOT: u32 = 0xF003;
 pub const SYS_POWEROFF: u32 = 0xF004;
 
-pub const SYS_LSEEK: u32 = 19;
-pub const SYS_GETPID: u32 = 20;
+pub const SYS_LSEEK: u32 = crate::abi::SYS_LSEEK;
+pub const SYS_GETPID: u32 = crate::abi::SYS_GETPID;
 pub const SYS_MOUNT: u32 = 21;
-pub const SYS_DUP: u32 = 41;
+pub const SYS_DUP: u32 = crate::abi::SYS_DUP;
 pub const SYS_UMOUNT2: u32 = 52;
 pub const SYS_SETPGID: u32 = 57;
 pub const SYS_GETPPID: u32 = 64;
@@ -30,20 +31,20 @@ pub const SYS_SETSID: u32 = 66;
 pub const SYS_GETTIMEOFDAY: u32 = 78;
 pub const SYS_GETPGID: u32 = 132;
 pub const SYS_GETSID: u32 = 147;
-pub const SYS_NANOSLEEP: u32 = 162;
-pub const SYS_SCHED_YIELD: u32 = 158;
-pub const SYS_GETTID: u32 = 224;
-pub const SYS_FUTEX: u32 = 240;
-pub const SYS_GETCWD: u32 = 183;
-pub const SYS_CLOCK_GETTIME: u32 = 265;
-pub const SYS_GETRANDOM: u32 = 355;
+pub const SYS_NANOSLEEP: u32 = crate::abi::SYS_NANOSLEEP;
+pub const SYS_SCHED_YIELD: u32 = crate::abi::SYS_SCHED_YIELD;
+pub const SYS_GETTID: u32 = crate::abi::SYS_GETTID;
+pub const SYS_FUTEX: u32 = crate::abi::SYS_FUTEX;
+pub const SYS_GETCWD: u32 = crate::abi::SYS_GETCWD;
+pub const SYS_CLOCK_GETTIME: u32 = crate::abi::SYS_CLOCK_GETTIME;
+pub const SYS_GETRANDOM: u32 = crate::abi::SYS_GETRANDOM;
 pub const CLOCK_REALTIME: i32 = 0;
 pub const CLOCK_MONOTONIC: i32 = 1;
 pub const SYS_BRK: u32 = 45;
-pub const SYS_MMAP: u32 = 90;
-pub const SYS_MUNMAP: u32 = 91;
+pub const SYS_MMAP: u32 = crate::abi::SYS_MMAP;
+pub const SYS_MUNMAP: u32 = crate::abi::SYS_MUNMAP;
 pub const SYS_MMAP2: u32 = 192;
-pub const SYS_IOCTL: u32 = 54;
+pub const SYS_IOCTL: u32 = crate::abi::SYS_IOCTL;
 
 pub const TCGETS: u32 = 0x5401;
 pub const TCSETS: u32 = 0x5402;
@@ -123,16 +124,16 @@ pub const MAP_SHARED: u32 = 0x01;
 pub const MAP_PRIVATE: u32 = 0x02;
 pub const MAP_FIXED: u32 = 0x10;
 pub const MAP_ANONYMOUS: u32 = 0x20;
-pub const SYS_KILL: u32 = 37;
-pub const SYS_RENAME: u32 = 38;
+pub const SYS_KILL: u32 = crate::abi::SYS_KILL;
+pub const SYS_RENAME: u32 = crate::abi::SYS_RENAME;
 pub const SYS_SIGACTION: u32 = 67;
 pub const SYS_WAIT: u32 = 7;
-pub const SYS_PIPE: u32 = 42;
-pub const SYS_DUP2: u32 = 63;
-pub const SYS_FCNTL: u32 = 55;
-pub const SYS_POLL: u32 = 168;
-pub const SYS_STAT64: u32 = 195;
-pub const SYS_FSTAT64: u32 = 197;
+pub const SYS_PIPE: u32 = crate::abi::SYS_PIPE;
+pub const SYS_DUP2: u32 = crate::abi::SYS_DUP2;
+pub const SYS_FCNTL: u32 = crate::abi::SYS_FCNTL;
+pub const SYS_POLL: u32 = crate::abi::SYS_POLL;
+pub const SYS_STAT64: u32 = crate::abi::SYS_STAT64;
+pub const SYS_FSTAT64: u32 = crate::abi::SYS_FSTAT64;
 
 #[repr(C, packed)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -165,8 +166,8 @@ pub const S_IFDIR: u32 = 0o040000;
 pub const S_IFBLK: u32 = 0o060000;
 pub const S_IFREG: u32 = 0o100000;
 pub const S_IFSOCK: u32 = 0o140000;
-pub const SYS_GETDENTS64: u32 = 220;
-pub const SYS_EXIT_GROUP: u32 = 252;
+pub const SYS_GETDENTS64: u32 = crate::abi::SYS_GETDENTS64;
+pub const SYS_EXIT_GROUP: u32 = crate::abi::SYS_EXIT_GROUP;
 
 pub const SEEK_SET: u32 = 0;
 pub const SEEK_CUR: u32 = 1;
@@ -277,12 +278,12 @@ pub const SYS_FREE: u32 = 0xF011;
 pub const SYS_REALLOC: u32 = 0xF012;
 
 pub const SYS_LS: u32 = 0xF013;
-pub const SYS_THREAD_CREATE: u32 = 0xF020;
-pub const SYS_THREAD_EXIT: u32 = 0xF021;
-pub const SYS_THREAD_JOIN: u32 = 0xF022;
-pub const SYS_THREAD_DETACH: u32 = 0xF023;
-pub const SYS_TLS_GET: u32 = 0xF024;
-pub const SYS_TLS_SET: u32 = 0xF025;
+pub const SYS_THREAD_CREATE: u32 = crate::abi::SYS_THREAD_CREATE;
+pub const SYS_THREAD_EXIT: u32 = crate::abi::SYS_THREAD_EXIT;
+pub const SYS_THREAD_JOIN: u32 = crate::abi::SYS_THREAD_JOIN;
+pub const SYS_THREAD_DETACH: u32 = crate::abi::SYS_THREAD_DETACH;
+pub const SYS_TLS_GET: u32 = crate::abi::SYS_TLS_GET;
+pub const SYS_TLS_SET: u32 = crate::abi::SYS_TLS_SET;
 
 // ====================== WRAPPERS ======================
 
@@ -1153,14 +1154,14 @@ pub unsafe fn ls(path: *const u8, buf: *mut u8, buf_size: usize) -> usize {
     ret
 }
 
-pub const SYS_SOCKET: u32 = 359;
-pub const SYS_BIND: u32 = 361;
-pub const SYS_CONNECT: u32 = 362;
-pub const SYS_LISTEN: u32 = 363;
-pub const SYS_ACCEPT4: u32 = 364;
-pub const SYS_SENDTO: u32 = 369;
-pub const SYS_RECVFROM: u32 = 371;
-pub const SYS_SHUTDOWN: u32 = 373;
+pub const SYS_SOCKET: u32 = crate::abi::SYS_SOCKET;
+pub const SYS_BIND: u32 = crate::abi::SYS_BIND;
+pub const SYS_CONNECT: u32 = crate::abi::SYS_CONNECT;
+pub const SYS_LISTEN: u32 = crate::abi::SYS_LISTEN;
+pub const SYS_ACCEPT4: u32 = crate::abi::SYS_ACCEPT4;
+pub const SYS_SENDTO: u32 = crate::abi::SYS_SENDTO;
+pub const SYS_RECVFROM: u32 = crate::abi::SYS_RECVFROM;
+pub const SYS_SHUTDOWN: u32 = crate::abi::SYS_SHUTDOWN;
 
 // Window manager — must match kernel/src/syscalls/mod.rs
 pub const SYS_WM_CREATE: u32 = 0xF100;
@@ -1176,7 +1177,7 @@ pub const SYS_WM_WINDOWS: u32 = 0xF109;
 
 /// pci_list(*mut PciInfo, max) → count written (or total if max=0)
 pub const SYS_PCI_LIST: u32 = 0xF110;
-pub const SYS_IFCONFIG: u32 = 0xF111;
+pub const SYS_IFCONFIG: u32 = crate::abi::SYS_IFCONFIG;
 pub const SYS_FB_INFO: u32 = 0xF112;
 pub const SYS_FB_BLIT: u32 = 0xF113;
 pub const SYS_TASK_LIST: u32 = 0xF115;

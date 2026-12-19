@@ -43,6 +43,7 @@ pub const TLB_IPI_VECTOR: u8 = 0xf2;
 const AP_TIMER_PERIODIC: u32 = 1 << 17;
 const LVT_DELIVERY_EXTINT: u32 = 0x7 << 8;
 
+static AP_STACK_COUNT: AtomicU32 = AtomicU32::new(0);
 static AP_STACKS_BASE: AtomicU32 = AtomicU32::new(0);
 static mut AP_GDTS: [crate::gdt::PerCpuGdt; MAX_CPUS] =
     [const { crate::gdt::PerCpuGdt::new() }; MAX_CPUS];
@@ -94,25 +95,26 @@ fn cpu_mask_set(mask: &[AtomicU32; CPU_MASK_WORDS], cpu: usize, order: Ordering)
     }
 }
 
-fn allocate_ap_stacks() -> Result<(), &'static str> {
+fn allocate_ap_stacks(cpu_count: usize) -> Result<(), &'static str> {
     if AP_STACKS_BASE.load(Ordering::Acquire) != 0 {
         return Ok(());
     }
     let size = AP_STACK_SIZE
-        .checked_mul(MAX_CPUS)
+        .checked_mul(cpu_count.min(MAX_CPUS))
         .ok_or("AP stack allocation size overflow")?;
     let layout = Layout::from_size_align(size, 16).map_err(|_| "invalid AP stack layout")?;
     let ptr = unsafe { alloc(layout) };
     if ptr.is_null() {
         return Err("out of kernel heap for AP stacks");
     }
+    AP_STACK_COUNT.store(cpu_count.min(MAX_CPUS) as u32, Ordering::Release);
     AP_STACKS_BASE.store(ptr as u32, Ordering::Release);
     Ok(())
 }
 
 #[inline]
 fn ap_stack_top(slot: usize) -> Option<u32> {
-    if slot >= MAX_CPUS {
+    if slot >= AP_STACK_COUNT.load(Ordering::Acquire) as usize {
         return None;
     }
     let base = AP_STACKS_BASE.load(Ordering::Acquire);
@@ -1096,7 +1098,7 @@ pub fn init() {
         crate::println!("[smp] one processor reported");
         return;
     }
-    if let Err(e) = allocate_ap_stacks() {
+    if let Err(e) = allocate_ap_stacks(info.cpu_count) {
         crate::println!("[smp] {}", e);
         return;
     }

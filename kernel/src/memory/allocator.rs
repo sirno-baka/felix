@@ -1,105 +1,46 @@
-// kernel/src/memory/allocator.rs
-use crate::println;
+use super::{frames, heap::Heap, paging::KERNEL_OFFSET};
 use core::alloc::{GlobalAlloc, Layout};
-use core::ptr::{self, null_mut};
-use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
-use interrupt_sync::SpinMutex;
-use interrupt_sync::SpinMutexGuard;
+use interrupt_sync::InterruptSpinMutex;
 
-/// Заголовок свободного блока
-#[repr(C)]
-struct FreeBlock {
-    size: usize,
-    next: *mut FreeBlock,
+// Keep the boot stack/guard and kernel addresses stable. Only this small arena
+// is reserved; everything beyond it is shared with userspace and DMA.
+pub const BOOTSTRAP_START: u32 = 0x0180_0000;
+pub const BOOTSTRAP_END: u32 = 0x01C0_0000;
+
+struct State {
+    heap: Heap,
+    initialized: bool,
 }
-
 pub struct Allocator {
-    lock: SpinMutex<()>,
-    bump_next: AtomicUsize,
-    free_list: AtomicPtr<FreeBlock>,
+    state: InterruptSpinMutex<State>,
 }
 
 impl Allocator {
-    // Boot stack: ESP=0xC1600000 grows DOWN to ~0xC1200000.
-    // Leave a 2 MiB guard between stack top and heap so a deep call or
-    // interrupt frame cannot smash the first heap objects.
-    //
-    // After -m 128M / LARGE_PAGE_COUNT=32 the higher-half large pages cover
-    // phys 0..128 MiB. Kernel heap lives in the already-mapped window:
-    //   virt 0xC1800000..0xC2800000  →  phys 0x01800000..0x02800000 (16 MiB).
-    // Frame allocator (user PTs, stacks, surfaces) starts at FRAME_ALLOC_START
-    // = 0x02800000 so it never collides with this region.
-    const HEAP_START: usize = 0xC180_0000;
-    const HEAP_END: usize = 0xC280_0000;
-
-    const HEADER_SIZE: usize = core::mem::size_of::<FreeBlock>();
-    const HEADER_ALIGN: usize = core::mem::align_of::<FreeBlock>();
-
     pub const fn new() -> Self {
-        Allocator {
-            lock: SpinMutex::new(()),
-            bump_next: AtomicUsize::new(Self::HEAP_START),
-            free_list: AtomicPtr::new(null_mut()),
-        }
-    }
-
-    fn align_up(addr: usize, align: usize) -> usize {
-        (addr + align - 1) & !(align - 1)
-    }
-
-    /// Превращаем пользовательский Layout в "внутренний" с гарантированным выравниванием
-    fn adjust_layout(layout: Layout) -> Layout {
-        let align = layout.align().max(Self::HEADER_ALIGN);
-        let size = layout.size().max(Self::HEADER_SIZE);
-        let size = Self::align_up(size, align);
-
-        unsafe { Layout::from_size_align_unchecked(size, align) }
-    }
-
-    /// Insert by address and merge adjacent ranges. Large window surfaces and
-    /// temporary executable buffers otherwise leave the 16 MiB heap fragmented
-    /// even when most of it has already been freed.
-    unsafe fn add_free_block(&self, ptr: *mut u8, size: usize) {
-        let block = ptr as *mut FreeBlock;
-        (*block).size = size;
-
-        let mut previous: *mut FreeBlock = null_mut();
-        let mut current = self.free_list.load(Ordering::Relaxed);
-        while !current.is_null() && (current as usize) < ptr as usize {
-            previous = current;
-            current = (*current).next;
-        }
-
-        (*block).next = current;
-        if previous.is_null() {
-            self.free_list.store(block, Ordering::Relaxed);
-        } else {
-            (*previous).next = block;
-        }
-
-        // Merge the inserted range with its successor first.
-        if !current.is_null() && (ptr as usize + (*block).size) == current as usize {
-            (*block).size += (*current).size;
-            (*block).next = (*current).next;
-        }
-
-        // Then merge it into its predecessor; `block` already includes the
-        // successor, so this also joins all three ranges in one pass.
-        if !previous.is_null() && (previous as usize + (*previous).size) == block as usize {
-            (*previous).size += (*block).size;
-            (*previous).next = (*block).next;
+        Self {
+            state: InterruptSpinMutex::new(State {
+                heap: Heap::new(),
+                initialized: false,
+            }),
         }
     }
 }
 
 unsafe impl GlobalAlloc for Allocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        // MUST cli for the whole critical section. Timer IRQ runs smoltcp which
-        // allocates; without cli that re-enters the free-list and either deadlocks
-        // on SpinMutex or corrupts VecDeque metadata.
-        interrupt_sync::without_interrupts(|| {
-            let _guard: SpinMutexGuard<()> = self.lock.lock();
-            self.alloc_inner(layout)
+        let mut state = self.state.lock();
+        if !state.initialized {
+            state.heap.add(
+                (KERNEL_OFFSET + BOOTSTRAP_START) as usize,
+                (BOOTSTRAP_END - BOOTSTRAP_START) as usize,
+            );
+            state.initialized = true;
+        }
+        state.heap.alloc(layout, |pages, align| {
+            let pages = u32::try_from(pages).ok()?;
+            let align = u32::try_from(align).ok()?;
+            frames::alloc(pages, align, u32::MAX, true)
+                .map(|page| (KERNEL_OFFSET + page * 4096) as usize)
         })
     }
 
@@ -107,58 +48,45 @@ unsafe impl GlobalAlloc for Allocator {
         if ptr.is_null() {
             return;
         }
-        interrupt_sync::without_interrupts(|| {
-            let _guard: SpinMutexGuard<()> = self.lock.lock();
-            let layout = Self::adjust_layout(layout);
-            self.add_free_block(ptr, layout.size());
-        })
-    }
-}
-
-impl Allocator {
-    unsafe fn alloc_inner(&self, layout: Layout) -> *mut u8 {
-        let layout = Self::adjust_layout(layout);
-        let size = layout.size();
-        let align = layout.align();
-
-        // 1. Free list (under lock + cli — plain linked list, no CAS races)
-        let mut prev: *mut FreeBlock = null_mut();
-        let mut current = self.free_list.load(Ordering::Relaxed);
-
-        while !current.is_null() {
-            let block_size = (*current).size;
-            let block_ptr = current as *mut u8;
-
-            if block_size >= size && (block_ptr as usize) % align == 0 {
-                let next_block = (*current).next;
-                if prev.is_null() {
-                    self.free_list.store(next_block, Ordering::Relaxed);
-                } else {
-                    (*prev).next = next_block;
-                }
-                let remaining = block_size - size;
-                if remaining > Self::HEADER_SIZE * 2 {
-                    let remainder_ptr = block_ptr.add(size);
-                    self.add_free_block(remainder_ptr, remaining);
-                }
-                return block_ptr;
-            }
-
-            prev = current;
-            current = (*current).next;
-        }
-
-        // 2. Bump
-        let current_bump = self.bump_next.load(Ordering::Relaxed);
-        let aligned = Self::align_up(current_bump, align);
-        let new_next = aligned + size;
-        if new_next > Self::HEAP_END {
-            return null_mut();
-        }
-        self.bump_next.store(new_next, Ordering::Relaxed);
-        aligned as *mut u8
+        self.state.lock().heap.dealloc(
+            ptr,
+            layout,
+            (KERNEL_OFFSET + BOOTSTRAP_END) as usize,
+            |base, pages| {
+                frames::release((base as u32 - KERNEL_OFFSET) / 4096, pages as u32, true);
+            },
+        );
     }
 }
 
 #[global_allocator]
 pub(crate) static ALLOCATOR: Allocator = Allocator::new();
+
+/// Exercise the real 32-bit allocator, mappings, IRQ guards and lock ordering.
+/// Opt-in regression test only; normal boot does not perform this allocation.
+#[cfg(feature = "memory-selftest")]
+pub fn selftest() {
+    unsafe {
+        let _paging = super::paging::PAGING.lock();
+        let free = frames::free_pages();
+        let heap = frames::heap_pages();
+        let layout = Layout::from_size_align(17 * 1024 * 1024, 64 * 1024).unwrap();
+        let ptr = ALLOCATOR.alloc(layout);
+        assert!(!ptr.is_null(), "memory selftest: heap growth failed");
+        assert_eq!(ptr as usize % layout.align(), 0);
+        for offset in (0..layout.size()).step_by(4096) {
+            core::ptr::write_volatile(ptr.add(offset), (offset / 4096 % 251) as u8);
+        }
+        for offset in (0..layout.size()).step_by(4096) {
+            assert_eq!(
+                core::ptr::read_volatile(ptr.add(offset)),
+                (offset / 4096 % 251) as u8
+            );
+        }
+        assert!(frames::heap_pages() > heap);
+        ALLOCATOR.dealloc(ptr, layout);
+        assert_eq!(frames::heap_pages(), heap);
+        assert_eq!(frames::free_pages(), free);
+    }
+    crate::println!("[mem-test] PASS: 17 MiB heap growth, alignment, reclaim with PAGING locked");
+}

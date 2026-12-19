@@ -8,7 +8,7 @@ use libfelix::prelude::*;
 
 #[no_mangle]
 pub extern "C" fn main() -> i32 {
-    let mut win = Window::create(1, 1, 400, 400, "Felix UI 2.0 Showcase").unwrap();
+    let mut win = Window::create(1, 1, 400, 400, "Popug OS UI 2.0 Showcase").unwrap();
     let mut ui = Ui::with_size(400, 400);
 
     let root = ui.root();
@@ -35,7 +35,7 @@ pub extern "C" fn main() -> i32 {
         s.gap = taffy::geometry::Size::from_length(8.0);
     });
 
-    ui.label(header, "Felix UI 2.0");
+    ui.label(header, "Popug OS UI 2.0");
 
     let version = ui.label(header, "new retained-mode API");
 
@@ -187,7 +187,7 @@ pub extern "C" fn main() -> i32 {
 
     ui.label(row, "03  TextInput");
 
-    let input = ui.text_input_with(row, "Felix");
+    let input = ui.text_input_with(row, "Popug OS");
 
     ui.style(ui.node_of(input).unwrap(), |s| {
         s.flex_grow = 1.0;
@@ -271,7 +271,7 @@ pub extern "C" fn main() -> i32 {
 
     ui.label(input_row, "Name:");
 
-    let name_input = ui.text_input_with(input_row, "Felix");
+    let name_input = ui.text_input_with(input_row, "Popug OS");
 
     ui.style(ui.node_of(name_input).unwrap(), |s| {
         s.flex_grow = 1.0;

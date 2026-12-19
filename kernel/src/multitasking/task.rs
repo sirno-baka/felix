@@ -145,8 +145,12 @@ pub struct Task {
     /// Short process name used by ps/task_list. NUL padded UTF-8/ASCII.
     pub name: [u8; 32],
     pub pending_signals: u32,
+    pub blocked_signals: u32,
     /// Per-signal handlers: 0=SIG_DFL, 1=SIG_IGN, else userspace addr.
     pub signal_handlers: [u32; 32],
+    /// File creation mask inherited by fork/exec. Popug OS currently runs a
+    /// single root identity, but mode creation semantics are still POSIX-like.
+    pub file_umask: u32,
     /// Linux-like thread id.  For a process leader `tid == pid`.
     pub tid: i32,
     /// Scheduler slot containing the process leader and shared process state.
@@ -454,7 +458,9 @@ impl Task {
             exit_code: 0,
             name: [0; 32],
             pending_signals: 0,
+            blocked_signals: 0,
             signal_handlers: [0; 32],
+            file_umask: 0o022,
             tid: -1,
             leader_slot: -1,
             is_thread: false,
@@ -515,7 +521,9 @@ impl Task {
             exit_code: 0,
             name: [0; 32],
             pending_signals: 0,
+            blocked_signals: 0,
             signal_handlers: [0; 32],
+            file_umask: 0o022,
             tid: -1,
             leader_slot: -1,
             is_thread: true,

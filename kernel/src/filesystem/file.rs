@@ -49,6 +49,12 @@ pub enum FileDescriptor {
         pipe_id: usize,
         end: PipeEnd,
     },
+    /// Anonymous AF_UNIX stream endpoint. Two kernel rings provide full-duplex
+    /// socketpair semantics while retaining the pipe wait/EOF machinery.
+    UnixSocket {
+        read_pipe: usize,
+        write_pipe: usize,
+    },
     Pty {
         pty_id: usize,
         side: PtySide,
@@ -84,6 +90,10 @@ impl FileDescriptor {
 
     pub fn new_pipe(pipe_id: usize, end: PipeEnd) -> Self {
         Self::Pipe { pipe_id, end }
+    }
+
+    pub fn new_unix_socket(read_pipe: usize, write_pipe: usize) -> Self {
+        Self::UnixSocket { read_pipe, write_pipe }
     }
 
     pub fn new_pty(pty_id: usize, side: PtySide) -> Self {

@@ -124,8 +124,8 @@ fn spawn_shell(slave: u32) -> Option<i32> {
 
 #[no_mangle]
 pub extern "C" fn main() -> i32 {
-    let mut win = Window::create(30, 30, 640, 400, "Felix Terminal").unwrap_or_else(|| {
-        Window::create(40, 40, 480, 320, "Felix Terminal").expect("wm_create failed")
+    let mut win = Window::create(30, 30, 640, 400, "Popug OS Terminal").unwrap_or_else(|| {
+        Window::create(40, 40, 480, 320, "Popug OS Terminal").expect("wm_create failed")
     });
 
     let (cols, rows) = terminal_size(&win);
