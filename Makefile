@@ -111,6 +111,11 @@ define populate_ext2
 	@for dir in bin etc lib lib/rhai home home/user usr usr/share usr/share/felix tmp var; do \
 		$(E2MKDIR) $(1):/$$dir || exit 1; \
 	done
+	@if [ -d rootfs ]; then \
+		find rootfs -mindepth 1 -type d | while read -r d; do \
+			$(E2MKDIR) $(1):/$${d#rootfs/} || true; \
+		done; \
+	fi
 	@for p in $(NATIVE_APPS); do \
 		if [ "$$p" = init ]; then dst=/init; else dst=/bin/$$p; fi; \
 		$(E2CP) -p build/$$p $(1):$$dst && echo "  → $$dst"; \
@@ -161,6 +166,53 @@ std-runtime-apps:
 		echo "  → rootfs/bin/$$p"; \
 	done
 
+# TCC toolchain bundle: stage the cross-built TinyCC plus the Popug OS C
+# runtime into rootfs/ so populate_ext2 copies it into the disk image.
+# Silently skipped while ../tcc has not been cross-built for Popug OS.
+TCC_SRC ?= ../tcc
+HOST_CC ?= gcc
+
+.PHONY: tcc-bundle
+tcc-bundle:
+	@mkdir -p rootfs/home/user/tcc
+	@cp -f tests/tcc/*.c tests/tcc/README.md rootfs/home/user/tcc/ 2>/dev/null || true
+	@if [ ! -f $(TCC_SRC)/tcc ] || [ ! -f $(TCC_SRC)/libtcc1.a ]; then \
+		echo "note: $(TCC_SRC)/tcc missing, skipping TCC bundle"; \
+		exit 0; \
+	fi; \
+	echo "=== Staging TCC toolchain into rootfs/ ==="; \
+	mkdir -p rootfs/bin rootfs/usr/lib/tcc/include rootfs/usr/include; \
+	cp -f $(TCC_SRC)/tcc rootfs/bin/tcc && strip -s rootfs/bin/tcc; \
+	cp -f $(TCC_SRC)/libtcc1.a rootfs/usr/lib/tcc/libtcc1.a; \
+	cp -f $(TCC_SRC)/include/*.h $(TCC_SRC)/tcclib.h rootfs/usr/lib/tcc/include/; \
+	cp -f $(FELIX_RUNTIME_DIR)/lib/crt0.o rootfs/usr/lib/crt0.o; \
+	cp -f $(FELIX_RUNTIME_DIR)/lib/libpopugosrt.a rootfs/usr/lib/libpopugosrt.a; \
+	strip --strip-debug rootfs/usr/lib/libpopugosrt.a; \
+	cp -f $$($(HOST_CC) -m32 -print-file-name=libgcc.a) rootfs/usr/lib/libgcc.a; \
+	strip --strip-debug rootfs/usr/lib/libgcc.a; \
+	cp -a $(FELIX_RUNTIME_DIR)/include/. rootfs/usr/include/; \
+	echo "  -> rootfs/bin/tcc, /usr/lib, /usr/include"
+
+# zerostack bundle: stage the cross-built zerostack coding agent into
+# rootfs/ so populate_ext2 copies it into the disk image.
+# Defaults to the debug profile used by zerostack's development workflow.
+# Override ZEROSTACK_PROFILE or ZEROSTACK_BIN for a different build.
+ZEROSTACK_SRC ?= ../zerostack
+ZEROSTACK_PROFILE ?= release
+ZEROSTACK_BIN ?= $(ZEROSTACK_SRC)/target/i686-unknown-popugos/$(ZEROSTACK_PROFILE)/zerostack
+
+.PHONY: zerostack-bundle
+zerostack-bundle:
+	@if [ ! -f $(ZEROSTACK_BIN) ]; then \
+		echo "note: $(ZEROSTACK_BIN) missing, skipping zerostack bundle"; \
+		exit 0; \
+	fi; \
+	echo "=== Staging zerostack into rootfs/ ==="; \
+	mkdir -p rootfs/bin; \
+	cp -f $(ZEROSTACK_BIN) rootfs/bin/zerostack && strip -s rootfs/bin/zerostack; \
+	ls -lh rootfs/bin/zerostack; \
+	echo "  -> rootfs/bin/zerostack"
+
 .PHONY: std-twitch-radio-sse2
 std-twitch-radio-sse2:
 	@echo "Building SSE2 Twitch player -> /bin/twitch-radio-sse2"
@@ -169,7 +221,7 @@ std-twitch-radio-sse2:
 	@cp -f $(STD_APPS_SSE2_TARGET_DIR)/i686-unknown-popugos/release/twitch-radio rootfs/bin/twitch-radio-sse2
 
 .PHONY: image
-image: std-runtime-apps std-twitch-radio-sse2
+image: std-runtime-apps std-twitch-radio-sse2 tcc-bundle zerostack-bundle
 	@echo "=== Creating 64 MiB bootable disk (MBR | bootloader | ext2) ==="
 	@rm -f build/disk.img build/rootfs.img
 	@dd if=/dev/zero of=build/disk.img bs=1M count=64 status=none
@@ -237,7 +289,7 @@ run: all usb-image
 		-netdev user,id=net0 \
 		-device e1000e,netdev=net0,mac=52:54:00:12:34:56 \
 		-device pci-ohci,id=ohci \
-		-device AC97 \
+
 		-smp 8 \
 		-no-reboot -no-shutdown -vga std -m 1280M \
 		-debugcon file:debug.log -serial stdio

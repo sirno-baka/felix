@@ -833,49 +833,53 @@ impl Ext2 {
                 offset += entry.rec_len as usize;
             }
 
-            if offset + rec_len as usize <= self.block_size as usize {
-                if last_entry_offset != offset {
-                    let prev_entry = unsafe {
-                        core::ptr::read_unaligned(
-                            block_buf.as_ptr().add(last_entry_offset) as *const Ext2DirEntry
-                        )
-                    };
-                    let prev_min_len = ((8 + prev_entry.name_len as usize + 3) & !3) as u16;
+            // Если в конце блока нет места, ужимаем последнюю запись: по стандарту
+            // ext2 её rec_len всегда дотягивается до конца блока, поэтому без
+            // ужимки новый entry никогда не поместится и каждый файл получал
+            // бы собственный блок (до "Directory is full").
+            if offset + rec_len as usize > self.block_size as usize
+                && last_entry_offset < offset
+            {
+                let prev_entry = unsafe {
+                    core::ptr::read_unaligned(
+                        block_buf.as_ptr().add(last_entry_offset) as *const Ext2DirEntry
+                    )
+                };
+                let prev_min_len = ((8 + prev_entry.name_len as usize + 3) & !3) as u16;
 
-                    if prev_entry.rec_len > prev_min_len {
-                        let mut prev_mut = prev_entry;
-                        prev_mut.rec_len = prev_min_len;
-                        unsafe {
-                            core::ptr::write_unaligned(
-                                block_buf.as_mut_ptr().add(last_entry_offset) as *mut Ext2DirEntry,
-                                prev_mut,
-                            );
-                        }
-                        offset = last_entry_offset + prev_min_len as usize;
-                    }
-                }
-
-                if offset + rec_len as usize <= self.block_size as usize {
-                    let new_entry = Ext2DirEntry {
-                        inode: inode_num,
-                        rec_len: (self.block_size as u16 - offset as u16),
-                        name_len,
-                        file_type,
-                    };
+                if prev_entry.rec_len > prev_min_len {
+                    let mut prev_mut = prev_entry;
+                    prev_mut.rec_len = prev_min_len;
                     unsafe {
                         core::ptr::write_unaligned(
-                            block_buf.as_mut_ptr().add(offset) as *mut Ext2DirEntry,
-                            new_entry,
+                            block_buf.as_mut_ptr().add(last_entry_offset) as *mut Ext2DirEntry,
+                            prev_mut,
                         );
-                        core::ptr::copy_nonoverlapping(
-                            name_bytes.as_ptr(),
-                            block_buf.as_mut_ptr().add(offset + 8),
-                            name_len as usize,
-                        );
-                        self.write_blocks(block, block_buf.as_ptr(), 1);
                     }
-                    return true;
+                    offset = last_entry_offset + prev_min_len as usize;
                 }
+            }
+
+            if offset + rec_len as usize <= self.block_size as usize {
+                let new_entry = Ext2DirEntry {
+                    inode: inode_num,
+                    rec_len: (self.block_size as u16 - offset as u16),
+                    name_len,
+                    file_type,
+                };
+                unsafe {
+                    core::ptr::write_unaligned(
+                        block_buf.as_mut_ptr().add(offset) as *mut Ext2DirEntry,
+                        new_entry,
+                    );
+                    core::ptr::copy_nonoverlapping(
+                        name_bytes.as_ptr(),
+                        block_buf.as_mut_ptr().add(offset + 8),
+                        name_len as usize,
+                    );
+                    self.write_blocks(block, block_buf.as_ptr(), 1);
+                }
+                return true;
             }
         }
 
@@ -910,17 +914,31 @@ impl Ext2 {
 
         let inodes_per_group = self.superblock.s_inodes_per_group as usize;
 
-        // Начинаем с 11 (inodes 0-10 зарезервированы)
-        for i in 12..inodes_per_group {
-            let byte = i / 8;
-            let bit = i % 8;
+        // По спецификации ext2 inode N (1-based) соответствует биту (N-1)
+        // inode-битмапы; биты 0..9 зарезервированы (inodes 1..10). Раньше здесь
+        // был off-by-one: для inode N ставился бит N, тогда как free_inode
+        // снимал бит N-1 — каждый unlink помечал свободным бит *соседнего*
+        // inode, и следующий alloc_inode выдавал живому inode повторную выдачу
+        // (тихая порча inode-таблицы, например каталогов в ~/.local/share).
+        // Поэтому сканируем бит `bit` и возвращаем inode `bit + 1`, плюс
+        // проверяем, что слот таблицы действительно свободен (защита от
+        // рассинхрона битмапы и таблицы).
+        for bit in 10..inodes_per_group {
+            let byte = bit / 8;
 
             if byte >= bitmap.len() {
                 break;
             }
 
-            if (bitmap[byte] & (1 << bit)) == 0 {
-                bitmap[byte] |= 1 << bit;
+            if (bitmap[byte] & (1 << (bit % 8))) == 0 {
+                let inode_num = group * self.superblock.s_inodes_per_group + (bit + 1) as u32;
+
+                // Слот должен быть пуст: битмапа может отставать от таблицы.
+                if self.read_inode(inode_num).i_mode != 0 {
+                    continue;
+                }
+
+                bitmap[byte] |= 1 << (bit % 8);
 
                 unsafe {
                     self.write_bitmap(inode_bitmap_block, &bitmap);
@@ -934,7 +952,6 @@ impl Ext2 {
 
                 self.update_superblock_free_inodes();
 
-                let inode_num = group * self.superblock.s_inodes_per_group + i as u32;
                 return Some(inode_num);
             }
         }
@@ -1358,13 +1375,43 @@ impl Ext2 {
             return false;
         }
 
-        let name = match path.strip_prefix('/') {
-            Some(n) if !n.contains('/') => n,
-            _ => {
-                println!("[EXT2] mkdir: only root directories supported for now");
+        self.mkdir_missing(path)
+    }
+
+    /// Создаёт директорию `path` вместе с отсутствующими предками
+    /// (семантика `mkdir -p`). Вызывается только когда `path` ещё не
+    /// существует — иначе рекурсия по родителю зациклится на
+    /// «already exists».
+    fn mkdir_missing(&mut self, path: &str) -> bool {
+        let (parent_path, name) = match self.split_path(path) {
+            Some(v) => v,
+            None => {
+                println!("[EXT2] Invalid path: {}", path);
                 return false;
             }
         };
+
+        // Сначала создаём отсутствующего родителя (рекурсивно).
+        if parent_path != "/" && self.resolve_path(&parent_path).is_none() {
+            if !self.mkdir_missing(&parent_path) {
+                return false;
+            }
+        }
+
+        let parent_inode = match self.resolve_path(&parent_path) {
+            Some(inode) => inode,
+            None => {
+                println!("[EXT2] Parent directory not found: {}", parent_path);
+                return false;
+            }
+        };
+
+        // Проверяем, что родитель — директория.
+        let parent = self.read_inode(parent_inode);
+        if (parent.i_mode & 0xF000) != 0x4000 {
+            println!("[EXT2] Parent is not a directory: {}", parent_path);
+            return false;
+        }
 
         let inode_num = match self.alloc_inode() {
             Some(n) => n,
@@ -1409,18 +1456,23 @@ impl Ext2 {
 
         self.write_inode(inode_num, &inode);
 
-        // Создаём записи . и ..
-        if !self.init_directory_block(dir_block, inode_num, 2) {
-            // parent = root (2)
+        // Создаём записи . и .. (.. указывает на настоящего родителя)
+        if !self.init_directory_block(dir_block, inode_num, parent_inode) {
             return false;
         }
 
-        // Добавляем запись о новой директории в родительскую (root)
-        if !self.add_dir_entry(2, name, inode_num, 2) {
+        // Добавляем запись о новой директории в родительскую директорию
+        if !self.add_dir_entry(parent_inode, &name, inode_num, 2) {
             // 2 = directory file_type
             println!("[EXT2] Failed to add directory entry");
             return false;
         }
+
+        // У поддиректории появляется ещё одна ссылка из .. — увеличиваем
+        // link count родителя.
+        let mut parent_mut = self.read_inode(parent_inode);
+        parent_mut.i_links_count += 1;
+        self.write_inode(parent_inode, &parent_mut);
 
         println!("[EXT2] Created directory: {} (inode {})", path, inode_num);
         true

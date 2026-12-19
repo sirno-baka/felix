@@ -8,6 +8,7 @@ out.txt
 pxe
 .idea
 std-apps/.cargo/config.local.toml
+__pycache__/
 std-apps/target
 std-apps/target-*/
 

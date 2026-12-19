@@ -2557,7 +2557,10 @@ pub fn sys_mkdir(current_slot: usize, path_ptr: *const u8, mode: u32) -> usize {
         return EINVAL;
     }
     let path = resolve_task_path(current_slot, &raw);
-    if !VFS.get().mkdir(&path) { return usize::MAX; }
+    // POSIX: mkdir на существующем пути — EEXIST, а не общая ошибка.
+    // От этого зависит std::fs::create_dir_all в userspace.
+    if VFS.get().resolve_path(&path).is_some() { return EEXIST; }
+    if !VFS.get().mkdir(&path) { return EIO; }
     let Some(inode)=VFS.get().resolve_path(&path) else{return EIO;};
     let mask=unsafe{TASK_MANAGER.tasks[current_slot].as_ref().map_or(0o022,|t|t.file_umask)};
     if VFS.get().chmod_inode(inode,mode&!mask&0o7777){0}else{EIO}
