@@ -41,7 +41,7 @@ ifeq ($(UNAME), Linux)
 endif
 
 # Native userspace = every apps/<name> except applications already migrated to std userspace.
-NATIVE_APPS := $(sort $(filter-out filemanager,$(patsubst apps/%/Cargo.toml,%,$(wildcard apps/*/Cargo.toml))))
+NATIVE_APPS := $(sort $(filter-out filemanager shell,$(patsubst apps/%/Cargo.toml,%,$(wildcard apps/*/Cargo.toml))))
 POPUGOS_SDK ?= ../popugos-sdk
 export FELIX_RUNTIME_DIR := $(abspath $(POPUGOS_SDK)/.state/runtime/i686-unknown-popugos)
 
@@ -363,7 +363,7 @@ smoke: std-thread-smoke std-tokio-smoke all usb-image
 	@grep -q 'tokio: multithread runtime ready workers=3' build/smoke.log || { echo "smoke: Tokio multi-thread runtime failed"; tail -n 160 build/smoke.log; exit 1; }
 	@grep -q 'tokio: poll timeout works' build/smoke.log || { echo "smoke: Tokio Mio/timer test failed"; tail -n 160 build/smoke.log; exit 1; }
 	@grep -q 'init: started pid=.* /bin/terminal' build/smoke.log || { echo "smoke: terminal was not spawned"; tail -n 160 build/smoke.log; exit 1; }
-	@grep -q 'terminal: spawned /bin/shell pid=' build/smoke.log || { echo "smoke: terminal did not spawn /bin/shell"; tail -n 160 build/smoke.log; exit 1; }
+	@grep -q 'terminal: spawned /bin/bash pid=' build/smoke.log || { echo "smoke: terminal did not spawn /bin/bash"; tail -n 160 build/smoke.log; exit 1; }
 	@echo "smoke: PASS"
 
 .PHONY: debug

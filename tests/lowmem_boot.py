@@ -66,7 +66,7 @@ def run(ram, cpus, image, require_selftest, runtime=False):
                 assert 'KERNEL PANIC' not in text, text[-6000:]
                 assert proc.poll() is None, f'QEMU exited: {proc.returncode}'
                 if all(marker in text for marker in (
-                    'terminal: spawned /bin/shell pid=',
+                    'terminal: spawned /bin/bash pid=',
                     'telnetd: listening on', 'DHCP Configured',
                     'exited status=0 /bin/rhai',
                 )):

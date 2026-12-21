@@ -130,12 +130,12 @@ unsafe fn waitpid(pid: i32, status: &mut i32, options: u32) -> usize {
 }
 
 unsafe fn spawn_shell(slave: u32) -> Option<i32> {
-    static PATH: &[u8] = b"/bin/shell\0";
-    static ARG0: &[u8] = b"/bin/shell\0";
+    static PATH: &[u8] = b"/bin/bash\0";
+    static ARG0: &[u8] = b"/bin/bash\0";
     static ENV_PATH: &[u8] = b"PATH=/bin:.\0";
     static ENV_HOME: &[u8] = b"HOME=/home/user\0";
     static ENV_TERM: &[u8] = b"TERM=xterm\0";
-    static ENV_SHELL: &[u8] = b"SHELL=/bin/shell\0";
+    static ENV_SHELL: &[u8] = b"SHELL=/bin/bash\0";
 
     let argv = [ARG0.as_ptr()];
     let envp = [
@@ -352,7 +352,7 @@ fn relay_session(mut stream: TcpStream) -> io::Result<()> {
             close_fd(slave);
             close_fd(master);
         }
-        return Err(io::Error::other("cannot spawn /bin/shell"));
+        return Err(io::Error::other("cannot spawn /bin/bash"));
     };
     unsafe {
         close_fd(slave);

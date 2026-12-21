@@ -704,7 +704,7 @@ The current preference is approximately:
 1. BootInfo/PXE RAM disk when present;
 2. ATA disks;
 3. scan available partitions/filesystems;
-4. prefer a filesystem containing `/init` and `/bin/shell`;
+4. prefer a filesystem containing `/init` and `/bin/bash`;
 5. otherwise prefer ext2;
 6. otherwise use the first mountable filesystem.
 

@@ -92,12 +92,12 @@ fn key_bytes(scancode: u8, ch: u8, mods: u8) -> ([u8; 8], usize) {
 }
 
 fn spawn_shell(slave: u32) -> Option<i32> {
-    static PATH: &[u8] = b"/bin/shell\0";
-    static ARG0: &[u8] = b"/bin/shell\0";
+    static PATH: &[u8] = b"/bin/bash\0";
+    static ARG0: &[u8] = b"/bin/bash\0";
     static ENV_PATH: &[u8] = b"PATH=/bin:.\0";
     static ENV_HOME: &[u8] = b"HOME=/home/user\0";
     static ENV_TERM: &[u8] = b"TERM=felix\0";
-    static ENV_SHELL: &[u8] = b"SHELL=/bin/shell\0";
+    static ENV_SHELL: &[u8] = b"SHELL=/bin/bash\0";
 
     let argv = [ARG0.as_ptr()];
     let envp = [
@@ -148,11 +148,11 @@ pub extern "C" fn main() -> i32 {
             close(slave);
             close(master);
         }
-        term.process(b"terminal: cannot spawn /bin/shell\r\n");
+        term.process(b"terminal: cannot spawn /bin/bash\r\n");
         draw(&mut win, &term);
         return 1;
     };
-    println!("terminal: spawned /bin/shell pid={}", shell_pid);
+    println!("terminal: spawned /bin/bash pid={}", shell_pid);
     unsafe {
         close(slave);
     }
