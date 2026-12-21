@@ -1211,7 +1211,7 @@ impl Ext2 {
                 }
 
                 let name_slice = &block_buf[offset + 8..offset + 8 + entry.name_len as usize];
-                if core::str::from_utf8(name_slice).unwrap_or("") == name {
+                if entry.inode != 0 && core::str::from_utf8(name_slice).unwrap_or("") == name {
                     // Нашли — обнуляем inode (простой способ удаления)
                     let mut entry_mut = entry;
                     entry_mut.inode = 0;
@@ -1668,7 +1668,10 @@ impl Ext2 {
         let Some(inode_num) = self.resolve_path(old) else {
             return false;
         };
-        if self.resolve_path(new).is_some() {
+        // POSIX rename atomically replaces an existing non-directory target.
+        // Unlink it first (remove_file_path refuses directories, so a
+        // directory target aborts the rename instead of being clobbered).
+        if self.resolve_path(new).is_some() && !self.remove_file_path(new) {
             return false;
         }
         let Some((old_parent_path, old_name)) = self.split_path(old) else {

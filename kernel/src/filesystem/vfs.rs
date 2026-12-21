@@ -345,10 +345,17 @@ impl Vfs {
         if !old_exists {
             return Err(RenameError::NotFound);
         }
+        // POSIX: rename replaces an existing target, unless it is a
+        // directory — directories are never clobbered in place.
         let new_exists =
             fs.resolve_path(&new_rel).is_some() || fs.list_directory_entries(&new_rel).is_some();
         if new_exists {
-            return Err(RenameError::Exists);
+            let target_is_dir = fs
+                .metadata(&new_rel)
+                .is_some_and(|m| m.mode & 0o170000 == 0o040000);
+            if target_is_dir {
+                return Err(RenameError::Exists);
+            }
         }
         if fs.rename(&old_rel, &new_rel) {
             Ok(())
