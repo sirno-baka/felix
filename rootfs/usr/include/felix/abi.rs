@@ -195,11 +195,15 @@ pub unsafe fn write(fd: u32, buf: *const u8, len: usize) -> i32 {
 }
 
 pub unsafe fn open(path: *const u8, flags: u32) -> i32 {
-    unsafe { syscall2(SYS_OPEN, path.addr() as u32, flags) }
+    unsafe { syscall3(SYS_OPEN, path.addr() as u32, flags, 0o666) }
 }
 
 pub unsafe fn close(fd: i32) -> i32 {
     unsafe { syscall1(SYS_CLOSE, fd as u32) }
+}
+
+pub unsafe fn fsync(fd: i32) -> i32 {
+    unsafe { syscall1(SYS_FSYNC, fd as u32) }
 }
 
 pub unsafe fn unlink(path: *const u8) -> i32 {

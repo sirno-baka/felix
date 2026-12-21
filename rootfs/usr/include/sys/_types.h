@@ -72,7 +72,7 @@ typedef __uint32_t __id_t;
     defined(__sparc__) || defined(__SPU__)
 typedef unsigned long __ino_t;
 #else
-typedef unsigned short __ino_t;
+typedef __uint32_t __ino_t;
 #endif
 #endif
 
