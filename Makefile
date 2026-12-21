@@ -52,7 +52,7 @@ runtime:
 KERNEL_FEATURES ?=
 KERNEL_FEATURE_ARGS = $(if $(KERNEL_FEATURES),--features $(KERNEL_FEATURES),)
 
-STD_RUNTIME_APPS := reqwest-smoke tokio-smoke netbench telnetd twitch-radio ui-smoke filemanager rhai rhai-ide taskpanel startmenu
+STD_RUNTIME_APPS := tokio-smoke netbench telnetd twitch-radio filemanager rhai taskpanel startmenu
 # The rhai executable belongs to felix-rhai, not the upstream rhai crate.
 STD_RUNTIME_PACKAGES := $(patsubst rhai,felix-rhai,$(STD_RUNTIME_APPS))
 ROOTFS_FILES := $(shell find rootfs -type f ! -name README ! -name '.gitkeep' 2>/dev/null)
@@ -195,7 +195,7 @@ tcc-bundle:
 
 # zerostack bundle: stage the cross-built zerostack coding agent into
 # rootfs/ so populate_ext2 copies it into the disk image.
-# Defaults to the debug profile used by zerostack's development workflow.
+# Defaults to release to keep the rootfs small and current.
 # Override ZEROSTACK_PROFILE or ZEROSTACK_BIN for a different build.
 ZEROSTACK_SRC ?= ../zerostack
 ZEROSTACK_PROFILE ?= release
@@ -221,7 +221,7 @@ std-twitch-radio-sse2:
 	@cp -f $(STD_APPS_SSE2_TARGET_DIR)/i686-unknown-popugos/release/twitch-radio rootfs/bin/twitch-radio-sse2
 
 .PHONY: image
-image: std-runtime-apps std-twitch-radio-sse2 tcc-bundle zerostack-bundle
+image: std-runtime-apps tcc-bundle zerostack-bundle
 	@echo "=== Creating 64 MiB bootable disk (MBR | bootloader | ext2) ==="
 	@rm -f build/disk.img build/rootfs.img
 	@dd if=/dev/zero of=build/disk.img bs=1M count=64 status=none
@@ -289,7 +289,6 @@ run: all usb-image
 		-netdev user,id=net0 \
 		-device e1000e,netdev=net0,mac=52:54:00:12:34:56 \
 		-device pci-ohci,id=ohci \
-
 		-smp 8 \
 		-no-reboot -no-shutdown -vga std -m 1280M \
 		-debugcon file:debug.log -serial stdio
