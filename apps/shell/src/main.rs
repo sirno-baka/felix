@@ -1367,7 +1367,6 @@ cmd &              - run in background\n\
 cmd > file         - redirect stdout and detach (Felix convenience)\n\
 cmd >> file        - append stdout and detach\n\
 Pipes run in foreground.\n\
-Files ending in .rhai are run through /bin/rhai.\n\
 Ctrl+C interrupts the foreground process group through the controlling TTY.\n",
     )
 }

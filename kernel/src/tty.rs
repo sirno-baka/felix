@@ -675,7 +675,14 @@ fn master_input_byte(pty: &mut Pty, b: u8) -> Option<(usize, u32)> {
     let b = if pty.icrnl && b == b'\r' { b'\n' } else { b };
     if pty.canonical {
         if b == pty.cc[VERASE] || (pty.cc[VERASE] == 0x7f && b == 0x08) {
-            if pty.canonical_input.pop().is_some() {
+            if let Some(last) = pty.canonical_input.pop() {
+                // UTF-8 continuation bytes belong to the same scalar. Never
+                // leave a partial Cyrillic character in the canonical buffer.
+                if last & 0xc0 == 0x80 {
+                    while let Some(b) = pty.canonical_input.pop() {
+                        if b & 0xc0 != 0x80 { break; }
+                    }
+                }
                 queue_echo(pty, b"\x08 \x08");
             }
             return None;

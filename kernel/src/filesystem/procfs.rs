@@ -79,12 +79,13 @@ impl ProcFs {
     }
 
     fn status(task: &Task) -> Vec<u8> {
+        let (ut, st) = unsafe { TASK_MANAGER.slot_by_pid(task.pid) }.map(crate::smp::task_ticks).unwrap_or((0, 0));
         let cpu = match task.state {
             TaskState::Running(cpu) => cpu as i32,
             _ => -1,
         };
         format!(
-            "Name:\t{}\nState:\t{}\nPid:\t{}\nPPid:\t{}\nPGid:\t{}\nSid:\t{}\nCpu:\t{}\nTty:\t{}\nCwd:\t{}\nExitCode:\t{}\n",
+            "Name:\t{}\nState:\t{}\nPid:\t{}\nPPid:\t{}\nPGid:\t{}\nSid:\t{}\nCpu:\t{}\nTty:\t{}\nCwd:\t{}\nExitCode:\t{}\nUserTicks:\t{}\nSystemTicks:\t{}\n",
             Self::task_name(task),
             Self::state_char(task),
             task.pid,
@@ -94,7 +95,7 @@ impl ProcFs {
             cpu,
             task.tty_id,
             task.cwd,
-            task.exit_code,
+            task.exit_code, ut, st,
         ).into_bytes()
     }
 
@@ -185,6 +186,19 @@ impl ProcFs {
                 "cpu{} {} 0 {} {} 0 0 0 0 0 0\n",
                 cpu, times.user, times.system, times.idle
             ));
+        }
+        for (cpu, _) in &rows {
+            out.push_str(&format!("profile{}", cpu));
+            for v in crate::observability::profile_values(*cpu) { out.push_str(&format!(" {}", v)); }
+            out.push('\n');
+        }
+        for slot in 0..crate::multitasking::task::MAX_TASKS as usize {
+            let v = crate::observability::wait_stats(slot);
+            if v[1] != 0 { out.push_str(&format!("waitpid {} {} {} {} {} {} {} {}\n", v[0] as i32, v[1], v[2] as i32, v[3], v[4] as i32, v[5], v[6], v[7])); }
+        }
+        for n in 0..crate::observability::SYSCALL_BUCKETS {
+            let (count, time, max) = crate::observability::syscall_values(n);
+            if count != 0 { out.push_str(&format!("syscall {} {} {} {}\n", n, count, time, max)); }
         }
         out.into_bytes()
     }

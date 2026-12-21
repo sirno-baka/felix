@@ -211,22 +211,21 @@ pub extern "C" fn syscall() {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn syscall_handler(esp: u32) -> u64 {
+    let _profile = crate::observability::profile(3);
     let number = unsafe { (*(esp as *const CPUState)).eax };
     crate::smp::trace_syscall(number, 1);
 
-    let kernel = crate::multitasking::task::lock_kernel();
+    let kernel = { let _wait = crate::observability::profile(2); crate::multitasking::task::lock_kernel() };
     crate::multitasking::task::set_kernel_lock_context(
         crate::multitasking::task::KERNEL_LOCK_CTX_SYSCALL,
     );
-    // Deferred persistence of kernel/runtime logs. This runs in normal
-    // syscall context under the giant kernel lock, never in IRQ context.
     crate::maybe_flush_system_log();
     // Signal delivery from an AP timer only marks a process dead and queues
     // resource teardown. Finish that work here, in normal syscall context,
     // rather than while an interrupt handler owns the giant kernel lock.
     crate::signal::drain_deferred_cleanup();
     crate::smp::trace_syscall(number, 2);
-    let next = syscall_handler_locked(esp);
+    let next = { let _number_profile = crate::observability::syscall_profile(number); syscall_handler_locked(esp) };
     let next = crate::signal::deliver_pending(next);
     crate::multitasking::task::handoff_kernel_lock(kernel, next)
 }
@@ -317,6 +316,8 @@ fn syscall_handler_locked(esp: u32) -> u32 {
             state.ecx as *mut i32,
             state.edx,
         );
+        let caller_pid = unsafe { TASK_MANAGER.tasks[current_slot].as_ref().map(|t| t.pid).unwrap_or(-1) };
+        crate::observability::record_wait(current_slot, caller_pid, state.ebx as i32, state.edx, result);
         if result == EAGAIN {
             return block_and_restart(
                 thread_slot,
@@ -1309,6 +1310,11 @@ pub fn sys_open(current_slot: usize, path_ptr: *const u8, flags: usize, create_m
         if !VFS.get().chmod_inode(inode, create_mode & !mask & 0o7777) { return EIO; }
     }
 
+    if path.starts_with("/dev/input/") {
+        let node = crate::drivers::input::node(inode);
+        let pid = unsafe { TASK_MANAGER.tasks[current_slot].as_ref().map_or(0, |t| t.pid) };
+        if node != 0 && !crate::drivers::input::allowed(pid, node) { return EPERM; }
+    }
     let offset = if flags & O_APPEND != 0 {
         VFS.get()
             .metadata_inode(inode)
@@ -2193,6 +2199,12 @@ pub fn sys_read(current_slot: usize, fd: usize, buf_ptr: *mut u8, count: usize) 
                     if mode == FileMode::WriteOnly {
                         return 0;
                     }
+                    let node = crate::drivers::input::node(inode);
+                    if node != 0 {
+                        let out = core::slice::from_raw_parts_mut(buf_ptr, count);
+                        let result = crate::drivers::input::read(current.pid, node, out);
+                        return if result == crate::drivers::input::AGAIN && !current.fd_table.is_nonblock(fd) { BLOCK_AND_RESTART } else { result };
+                    }
                     let offset = current.fd_table.get_offset(fd).unwrap_or(0);
                     let mut temp = alloc::vec![0u8; count];
                     let bytes = VFS.get().read_at(inode, offset, &mut temp);
@@ -2346,6 +2358,8 @@ pub fn sys_write(current_slot: usize, fd: usize, buf_ptr: *const u8, count: usiz
                         return 0;
                     }
 
+                    let node = crate::drivers::input::node(inode);
+                    if node != 0 { return crate::drivers::input::write(current.pid, node, buf); }
                     if crate::drivers::audio::is_audio_inode(inode) {
                         let nonblock = current.fd_table.is_nonblock(fd);
 
@@ -3189,6 +3203,7 @@ fn finish_process(leader_slot: usize, status: i32, term_signal: u32) {
             .as_ref()
             .map(|t| t.pid)
             .unwrap_or(-1);
+        crate::drivers::input::revoke(dead_pid);
         crate::drivers::wm::destroy_windows_of(leader_slot as i8);
         if let Some(ref mut leader) = TASK_MANAGER.tasks[leader_slot] {
             let fds = leader.fd_table.take_all();
@@ -3727,17 +3742,16 @@ pub fn sys_wait_status(current_slot: usize, pid: i32, status_ptr: *mut i32, opti
             }
         }
 
-        if options & WNOHANG != 0 {
-            return 0;
-        }
-
         let has_matching_child = unsafe {
             TASK_MANAGER.tasks.iter().enumerate().any(|(slot, task)| {
                 slot != 0 && task.as_ref().map_or(false, |t| matches_selector(t))
             })
         };
         if !has_matching_child {
-            return usize::MAX;
+            return (-10isize) as usize; // ECHILD
+        }
+        if options & WNOHANG != 0 {
+            return 0;
         }
 
         return EAGAIN;
@@ -3967,6 +3981,13 @@ fn fd_poll_revents(current_slot: usize, fd: i32, events: i16) -> i16 {
             Some(FileDescriptor::ConsoleIn) => {
                 // Always report readable for simplicity (stdin may still block on read).
                 if events & POLLIN != 0 { POLLIN } else { 0 }
+            }
+            Some(FileDescriptor::Device { inode, .. }) if crate::drivers::input::node(inode) != 0 => {
+                let node = crate::drivers::input::node(inode);
+                let mut rev = 0;
+                if events & POLLIN != 0 && crate::drivers::input::readable(current.pid, node) { rev |= POLLIN; }
+                if events & POLLOUT != 0 && node != 1 { rev |= POLLOUT; }
+                rev
             }
             Some(FileDescriptor::Device { inode, .. })
                 if crate::drivers::audio::is_audio_inode(inode) =>
@@ -4429,6 +4450,7 @@ fn sys_execve_path(
         let child_slot = TASK_MANAGER.slot_by_pid(temporary_pid as i32)?;
         let mut replacement = TASK_MANAGER.tasks[child_slot].take()?;
         let old = TASK_MANAGER.tasks[current_slot].take()?;
+        crate::drivers::input::revoke(old.pid);
 
         // exec preserves process identity and open descriptors. Signal
         // dispositions were initialized to defaults by sys_spawn; pending
@@ -4589,7 +4611,7 @@ pub fn sys_spawn_path(
     if image.len() < 4 || &image[..4] != b"\x7fELF" {
         return usize::MAX;
     }
-    sys_spawn_image(
+    let pid = sys_spawn_image(
         parent_slot,
         &image,
         stdin_fd,
@@ -4599,7 +4621,11 @@ pub fn sys_spawn_path(
         envp,
         requested_pgid,
         foreground,
-    )
+    );
+    if pid != usize::MAX && path == "/bin/inputd" && unsafe { TASK_MANAGER.tasks[parent_slot].as_ref().is_some_and(|t| t.pid == 1) } {
+        crate::drivers::input::authorize(pid as i32);
+    }
+    pid
 }
 
 fn sys_spawn_image(

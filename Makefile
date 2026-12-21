@@ -45,16 +45,20 @@ NATIVE_APPS := $(sort $(filter-out filemanager shell,$(patsubst apps/%/Cargo.tom
 POPUGOS_SDK ?= ../popugos-sdk
 export FELIX_RUNTIME_DIR := $(abspath $(POPUGOS_SDK)/.state/runtime/i686-unknown-popugos)
 
-.PHONY: runtime
-runtime:
+.PHONY: export-sdk-abi runtime
+export-sdk-abi:
+	@mkdir -p $(POPUGOS_SDK)/runtime/include/felix
+	@cp crates/popugos-abi/src/syscall.rs $(POPUGOS_SDK)/runtime/include/felix/abi.rs
+	@cp crates/popugos-abi/src/input.rs $(POPUGOS_SDK)/runtime/include/felix/input.rs
+
+runtime: export-sdk-abi
 	@$(MAKE) -C $(POPUGOS_SDK) runtime
 
 KERNEL_FEATURES ?=
 KERNEL_FEATURE_ARGS = $(if $(KERNEL_FEATURES),--features $(KERNEL_FEATURES),)
 
-STD_RUNTIME_APPS := tokio-smoke netbench telnetd twitch-radio filemanager rhai taskpanel startmenu
-# The rhai executable belongs to felix-rhai, not the upstream rhai crate.
-STD_RUNTIME_PACKAGES := $(patsubst rhai,felix-rhai,$(STD_RUNTIME_APPS))
+STD_RUNTIME_APPS := inputd keymap tokio-smoke netbench telnetd twitch-radio filemanager taskpanel startmenu
+STD_RUNTIME_PACKAGES := $(STD_RUNTIME_APPS)
 ROOTFS_FILES := $(shell find rootfs -type f ! -name README ! -name '.gitkeep' 2>/dev/null)
 
 .PHONY: all
@@ -108,7 +112,7 @@ objcopy:
 define populate_ext2
 	@echo "=== Populating $(1) ==="
 	@$(E2CP) -p build/kernel.bin $(1):/kernel.bin && echo "  → /kernel.bin"
-	@for dir in bin etc lib lib/rhai home home/user usr usr/share usr/share/felix tmp var; do \
+	@for dir in bin etc lib home home/user usr usr/share usr/share/felix tmp var; do \
 		$(E2MKDIR) $(1):/$$dir || exit 1; \
 	done
 	@if [ -d rootfs ]; then \
@@ -157,12 +161,17 @@ floppy-image:
 	@ls -lh build/floppy.img
 
 .PHONY: std-runtime-apps
+std-runtime-apps: export OPENSSL_DIR = $(FELIX_RUNTIME_DIR)
+std-runtime-apps: export OPENSSL_STATIC = 1
 std-runtime-apps:
+	@test -f "$(STD_APPS_LOCAL_CONFIG)" || { echo "Run make dev-config in the PopugOS SDK first." >&2; exit 1; }
+	@test -f "$(FELIX_RUNTIME_DIR)/lib/libssl.a" && test -f "$(FELIX_RUNTIME_DIR)/lib/libcrypto.a" || { echo "Run make openssl in the PopugOS SDK first." >&2; exit 1; }
 	@echo "Building std runtime apps: $(STD_RUNTIME_APPS)"
 	@cargo +popugos $(STD_APPS_CONFIG_ARG) build --manifest-path std-apps/Cargo.toml --target i686-unknown-popugos --release $(addprefix -p ,$(STD_RUNTIME_PACKAGES))
 	@mkdir -p rootfs/bin
 	@set -e; for p in $(STD_RUNTIME_APPS); do \
 		cp -f std-apps/target/i686-unknown-popugos/release/$$p rootfs/bin/$$p; \
+		case "$$p" in netbench|twitch-radio) strip --strip-unneeded rootfs/bin/$$p ;; esac; \
 		echo "  → rootfs/bin/$$p"; \
 	done
 
@@ -190,7 +199,10 @@ tcc-bundle:
 	strip --strip-debug rootfs/usr/lib/libpopugosrt.a; \
 	cp -f $$($(HOST_CC) -m32 -print-file-name=libgcc.a) rootfs/usr/lib/libgcc.a; \
 	strip --strip-debug rootfs/usr/lib/libgcc.a; \
-	cp -a $(FELIX_RUNTIME_DIR)/include/. rootfs/usr/include/; \
+	for header in $(FELIX_RUNTIME_DIR)/include/*; do \
+		[ "$${header##*/}" = openssl ] && continue; \
+		cp -a "$$header" rootfs/usr/include/ || exit 1; \
+	done; \
 	echo "  -> rootfs/bin/tcc, /usr/lib, /usr/include"
 
 # zerostack bundle: stage the cross-built zerostack coding agent into
@@ -214,11 +226,16 @@ zerostack-bundle:
 	echo "  -> rootfs/bin/zerostack"
 
 .PHONY: std-twitch-radio-sse2
+std-twitch-radio-sse2: export OPENSSL_DIR = $(FELIX_RUNTIME_DIR)
+std-twitch-radio-sse2: export OPENSSL_STATIC = 1
 std-twitch-radio-sse2:
+	@test -f "$(STD_APPS_LOCAL_CONFIG)" || { echo "Run make dev-config in the PopugOS SDK first." >&2; exit 1; }
+	@test -f "$(FELIX_RUNTIME_DIR)/lib/libssl.a" && test -f "$(FELIX_RUNTIME_DIR)/lib/libcrypto.a" || { echo "Run make openssl in the PopugOS SDK first." >&2; exit 1; }
 	@echo "Building SSE2 Twitch player -> /bin/twitch-radio-sse2"
 	@CARGO_TARGET_DIR="$(STD_APPS_SSE2_TARGET_DIR)" cargo +popugos $(STD_APPS_CONFIG_ARG) $(STD_APPS_SSE2_CONFIG_ARG) build --manifest-path std-apps/Cargo.toml --target i686-unknown-popugos --release -p twitch-radio
 	@mkdir -p rootfs/bin
 	@cp -f $(STD_APPS_SSE2_TARGET_DIR)/i686-unknown-popugos/release/twitch-radio rootfs/bin/twitch-radio-sse2
+	@strip --strip-unneeded rootfs/bin/twitch-radio-sse2
 
 .PHONY: image
 image: std-runtime-apps tcc-bundle zerostack-bundle

@@ -1,0 +1,8 @@
+[package]
+name = "keymap"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+popugos-input = { path = "../../crates/popugos-input" }
+popugos = { path = "../../popugos" }

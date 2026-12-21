@@ -1033,7 +1033,7 @@ pub unsafe fn waitpid_status(pid: i32, status: *mut i32, options: u32) -> usize 
         in("edx") options,
         options(nostack, preserves_flags)
     );
-    ret
+    if (ret as isize) < 0 { usize::MAX } else { ret }
 }
 
 /// Queue `sig` for task `pid`. Returns 0 on success.
@@ -1685,3 +1685,6 @@ pub unsafe fn sys_sleep(ms: u32) {
     };
     let _ = nanosleep(&req as *const TimeSpec, core::ptr::null_mut());
 }
+
+pub const EV_TEXT: u32 = 12;
+pub const EV_INPUT_RESET: u32 = 13;

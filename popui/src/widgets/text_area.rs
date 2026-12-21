@@ -882,8 +882,8 @@ impl Widget for TextArea {
                 // WM supplies both a physical scancode and the translated
                 // character.  Printable text wins even if a stale/mismatched
                 // scancode is present in the event.
-                if (0x20..0x7f).contains(&ch) {
-                    self.insert_char(ch as char);
+                if char::from_u32(ch).is_some_and(|c| !c.is_control()) {
+                    self.insert_char(char::from_u32(ch).unwrap());
                     return EventResult::Changed;
                 }
                 if !self.completion_matches.is_empty() {

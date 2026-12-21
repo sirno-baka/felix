@@ -664,6 +664,17 @@ pub fn trace_kernel_return() {
     SYSCALL_PHASE[current_cpu_index()].store(0, Ordering::Relaxed);
 }
 
+const ACCOUNT_SLOTS: usize = crate::multitasking::task::MAX_TASKS as usize;
+static TASK_USER_TICKS: [AtomicU32; ACCOUNT_SLOTS] = [const { AtomicU32::new(0) }; ACCOUNT_SLOTS];
+static TASK_SYSTEM_TICKS: [AtomicU32; ACCOUNT_SLOTS] = [const { AtomicU32::new(0) }; ACCOUNT_SLOTS];
+pub fn reset_task_ticks(slot: usize) {
+    TASK_USER_TICKS[slot].store(0, Ordering::Relaxed);
+    TASK_SYSTEM_TICKS[slot].store(0, Ordering::Relaxed);
+}
+pub fn task_ticks(slot: usize) -> (u32, u32) {
+    (TASK_USER_TICKS[slot].load(Ordering::Relaxed), TASK_SYSTEM_TICKS[slot].load(Ordering::Relaxed))
+}
+
 pub fn account_cpu_tick(state: *const crate::multitasking::task::CPUState) {
     let cpu = current_cpu_index();
     if cpu >= MAX_CPUS || state.is_null() {
@@ -674,6 +685,10 @@ pub fn account_cpu_tick(state: *const crate::multitasking::task::CPUState) {
     LAST_TIMER_EFLAGS[cpu].store(unsafe { (*state).eflags }, Ordering::Relaxed);
     let user = unsafe { (*state).cs & 3 == 3 };
     let current = CURRENT_TASK[cpu].load(Ordering::Relaxed);
+    if current > 0 && (current as usize) < ACCOUNT_SLOTS {
+        let counter = if user { &TASK_USER_TICKS } else { &TASK_SYSTEM_TICKS };
+        counter[current as usize].fetch_add(1, Ordering::Relaxed);
+    }
     if current <= 0 {
         CPU_IDLE_TICKS[cpu].fetch_add(1, Ordering::Relaxed);
     } else if user {
@@ -808,6 +823,7 @@ extern "C" fn ap_timer_handler(esp: u32) -> u64 {
     if base.is_null() {
         return esp as u64;
     }
+    let _profile = crate::observability::profile(8);
     account_cpu_tick(esp as *const crate::multitasking::task::CPUState);
     if let Some(slot) = cpu_slot_for_lapic(base) {
         AP_TIMER_TICKS[slot].fetch_add(1, Ordering::Relaxed);

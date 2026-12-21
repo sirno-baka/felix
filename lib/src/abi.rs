@@ -1,3 +1,3 @@
-//! Canonical raw userspace ABI supplied by popugos-sdk.
+//! Canonical raw userspace ABI maintained in Felix.
 #![allow(dead_code)]
-include!(concat!(env!("FELIX_RUNTIME_DIR"), "/include/felix/abi.rs"));
+include!("../../crates/popugos-abi/src/syscall.rs");

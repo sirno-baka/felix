@@ -29,6 +29,7 @@ struct ProcessRow {
     cpu: i32,
     state: char,
     name: String,
+    ticks: u32,
 }
 
 fn read_cpu_snapshot() -> Result<Vec<CpuTimes>, ()> {
@@ -111,7 +112,8 @@ fn read_processes() -> Vec<ProcessRow> {
         let state = status_value(&status, "State")
             .and_then(|v| v.chars().next())
             .unwrap_or('?');
-        rows.push(ProcessRow { pid, ppid, cpu, state, name });
+        let ticks = status_value(&status, "UserTicks").and_then(|v| v.parse::<u32>().ok()).unwrap_or(0).wrapping_add(status_value(&status, "SystemTicks").and_then(|v| v.parse::<u32>().ok()).unwrap_or(0));
+        rows.push(ProcessRow { pid, ppid, cpu, state, name, ticks });
     }
     rows.sort_by_key(|row| row.pid);
     rows
@@ -132,7 +134,63 @@ fn mib(kib: u64) -> u64 {
     kib / 1024
 }
 
-fn draw(previous: &[CpuTimes], current: &[CpuTimes]) {
+fn read_profile() -> Vec<(usize, [u32; 9])> {
+    let mut rows = Vec::new();
+    if let Ok(text) = fs::read_to_string("/proc/stat") {
+        for line in text.lines() {
+            let mut fields = line.split_whitespace();
+            let Some(cpu) = fields.next().and_then(|v| v.strip_prefix("profile")).and_then(|v| v.parse::<usize>().ok()) else { continue };
+            let mut values = [0u32; 9];
+            for v in &mut values { *v = fields.next().and_then(|x| x.parse().ok()).unwrap_or(0); }
+            rows.push((cpu, values));
+        }
+    }
+    rows
+}
+fn show_profile(old: &mut Vec<(usize, [u32; 9])>) {
+    let current = read_profile();
+    println!("Kernel profile (million TSC cycles/interval, inclusive):");
+    println!("CPU TIMER SCHED LOCK SYSCALL INPUT WM CURSOR HOTPLUG AP");
+    for (cpu, values) in &current {
+        if let Some((_, prev)) = old.iter().find(|(id, _)| id == cpu) {
+            print!("{:>3}", cpu);
+            for i in 0..9 { print!(" {:>5}", values[i].wrapping_sub(prev[i]) as u64 * 256 / 1_000_000); }
+            println!("");
+        }
+    }
+    *old = current;
+}
+
+fn read_syscalls() -> Vec<(u32, u32, u32, u32)> {
+    let mut rows = Vec::new();
+    if let Ok(text) = fs::read_to_string("/proc/stat") {
+        for line in text.lines() {
+            let mut f = line.split_whitespace();
+            if f.next() != Some("syscall") { continue; }
+            let mut v = [0u32; 4];
+            for x in &mut v { *x = f.next().and_then(|s| s.parse().ok()).unwrap_or(0); }
+            rows.push((v[0], v[1], v[2], v[3]));
+        }
+    }
+    rows
+}
+fn show_syscalls(old: &mut Vec<(u32, u32, u32, u32)>) {
+    let current = read_syscalls();
+    let mut delta = Vec::new();
+    for &(n, count, time, max) in &current {
+        let (_, pc, pt, _) = old.iter().find(|r| r.0 == n).copied().unwrap_or((n,0,0,0));
+        let calls = count.wrapping_sub(pc);
+        if calls != 0 { delta.push((n, calls, time.wrapping_sub(pt), max)); }
+    }
+    delta.sort_unstable_by(|a,b| b.2.cmp(&a.2));
+    println!("Top syscall bodies: NR CALLS Mcycles AVGcycles MAXcycles(boot)");
+    for (n,c,t,m) in delta.into_iter().take(5) {
+        println!("{:>4} {:>6} {:>7} {:>9} {:>15}", n,c,t as u64*256/1_000_000,t as u64*256/c as u64,m as u64*256);
+    }
+    *old = current;
+}
+
+fn draw(previous: &[CpuTimes], current: &[CpuTimes], old: &mut Vec<ProcessRow>) {
     let count = previous.len().min(current.len());
     let mut loads = Vec::with_capacity(count);
     let mut busy_sum = 0u64;
@@ -173,18 +231,18 @@ fn draw(previous: &[CpuTimes], current: &[CpuTimes]) {
     }
 
     println!("");
-    println!(" PID   PPID CPU S  NAME");
+    println!(" PID   PPID CPU S  CPU%   TICKS NAME");
     println!("----- ----- --- -  ------------------------------");
     for row in processes.iter().take(24) {
-        if row.cpu >= 0 {
-            println!("{:>5} {:>5} {:>3} {}  {}", row.pid, row.ppid, row.cpu, row.state, row.name);
-        } else {
-            println!("{:>5} {:>5}   - {}  {}", row.pid, row.ppid, row.state, row.name);
-        }
+        let elapsed: u64 = previous.iter().zip(current.iter()).map(|(a,b)| b.user.wrapping_sub(a.user) as u64 + b.system.wrapping_sub(a.system) as u64 + b.idle.wrapping_sub(a.idle) as u64).sum();
+        let delta = old.iter().find(|p| p.pid == row.pid).map(|p| row.ticks.wrapping_sub(p.ticks)).unwrap_or(0);
+        let pct = if elapsed == 0 { 0 } else { delta as u64 * count as u64 * 1000 / elapsed };
+        println!("{:>5} {:>5} {:>3} {} {:>3}.{} {:>7} {}", row.pid, row.ppid, row.cpu, row.state, pct/10, pct%10, row.ticks, row.name);
     }
     if processes.len() > 24 {
         println!("... {} more process(es)", processes.len() - 24);
     }
+    *old = processes;
 }
 
 #[no_mangle]
@@ -197,6 +255,9 @@ pub extern "C" fn main() -> i32 {
         }
     };
 
+    let mut old = read_processes();
+    let mut profile = read_profile();
+    let mut syscalls = read_syscalls();
     loop {
         unsafe { libfelix::syscall::sys_sleep(1000) };
         let current = match read_cpu_snapshot() {
@@ -206,7 +267,9 @@ pub extern "C" fn main() -> i32 {
                 return 1;
             }
         };
-        draw(&previous, &current);
+        draw(&previous, &current, &mut old);
+        show_profile(&mut profile);
+        show_syscalls(&mut syscalls);
         previous = current;
     }
 }

@@ -782,6 +782,7 @@ dependencies = [
  "fatfs",
  "interrupt-sync",
  "log",
+ "popugos-input",
  "smoltcp",
 ]
 
@@ -1055,6 +1056,7 @@ dependencies = [
  "httparse",
  "micromath",
  "png-decoder",
+ "popugos-input",
  "rand_core 0.6.4",
  "taffy",
 ]
@@ -1337,6 +1339,17 @@ dependencies = [
  "cpufeatures 0.3.1",
  "universal-hash 0.6.1",
  "zeroize",
+]
+
+[[package]]
+name = "popugos-abi"
+version = "0.1.0"
+
+[[package]]
+name = "popugos-input"
+version = "0.1.0"
+dependencies = [
+ "popugos-abi",
 ]
 
 [[package]]

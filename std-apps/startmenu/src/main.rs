@@ -19,7 +19,6 @@ const MENU_TITLE: &str = "Popug OS Start Menu";
 enum Action {
     FileManager,
     Terminal,
-    RhaiIde,
     Reboot,
     Shutdown,
     Close,
@@ -58,7 +57,6 @@ fn run() -> Result<(), WindowError> {
 
     let filemanager = menu_button(&mut ui, root, "File Manager");
     let terminal = menu_button(&mut ui, root, "Terminal");
-    let rhai_ide = menu_button(&mut ui, root, "Rhai IDE");
     ui.spacer(root);
     let reboot_button = menu_button(&mut ui, root, "Reboot");
     let shutdown_button = menu_button(&mut ui, root, "Shutdown");
@@ -68,7 +66,6 @@ fn run() -> Result<(), WindowError> {
     for (button, action) in [
         (filemanager, Action::FileManager),
         (terminal, Action::Terminal),
-        (rhai_ide, Action::RhaiIde),
         (reboot_button, Action::Reboot),
         (shutdown_button, Action::Shutdown),
         (close_button, Action::Close),
@@ -93,7 +90,6 @@ fn run() -> Result<(), WindowError> {
             match action {
                 Action::FileManager => { let _ = Command::new("/bin/filemanager").spawn(); return Ok(()); }
                 Action::Terminal => { let _ = Command::new("/bin/terminal").spawn(); return Ok(()); }
-                Action::RhaiIde => { let _ = Command::new("/bin/rhai-ide").spawn(); return Ok(()); }
                 Action::Reboot => reboot(),
                 Action::Shutdown => poweroff(),
                 Action::Close => return Ok(()),

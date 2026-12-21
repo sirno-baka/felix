@@ -24,25 +24,9 @@ fn spawn(
     pgid: i32,
     foreground: bool,
 ) -> Option<i32> {
-    // Rhai is the system script format. The shell keeps script execution in
-    // userspace by transparently spawning /bin/rhai with the script path as argv[1].
-    let is_rhai = path.ends_with(".rhai");
-    let executable = if is_rhai { "/bin/rhai" } else { path };
-
+    let executable = path;
     let mut argv_store = Vec::new();
-    if is_rhai {
-        let mut runtime = String::from("/bin/rhai");
-        runtime.push('\0');
-        argv_store.push(runtime);
-        let mut script = path.to_string();
-        script.push('\0');
-        argv_store.push(script);
-        for arg in args.iter().skip(1) {
-            let mut s = arg.clone();
-            s.push('\0');
-            argv_store.push(s);
-        }
-    } else if args.is_empty() {
+    if args.is_empty() {
         let mut s = path.to_string();
         s.push('\0');
         argv_store.push(s);

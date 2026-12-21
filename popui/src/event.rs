@@ -9,8 +9,8 @@ pub enum UiEvent {
     Up { x: i32, y: i32 },
     /// Secondary-button press. Widgets can use this to request a context menu.
     Context { x: i32, y: i32 },
-    KeyDown { scancode: u8, ch: u8, mods: u8 },
-    KeyUp { scancode: u8, ch: u8, mods: u8 },
+    KeyDown { scancode: u8, ch: u32, mods: u8 },
+    KeyUp { scancode: u8, ch: u32, mods: u8 },
     Resize { width: u32, height: u32 },
 }
 
@@ -29,6 +29,8 @@ impl UiEvent {
                 MouseButton::Left => Some(Self::Up { x: event.x, y: event.y }),
                 _ => None,
             },
+            WindowEvent::Text(ch) => Some(Self::KeyDown { scancode: 0, ch: ch as u32, mods: 0 }),
+            WindowEvent::InputReset => Some(Self::Up { x: -1, y: -1 }),
             WindowEvent::KeyDown(event) => Some(Self::KeyDown {
                 scancode: event.scancode,
                 ch: event.ch,

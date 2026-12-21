@@ -70,6 +70,7 @@ pub extern "C" fn timer() {
 #[unsafe(no_mangle)]
 pub extern "C" fn timer_handler(esp: u32) -> u64 {
     unsafe {
+        let _profile = crate::observability::profile(0);
         crate::smp::account_cpu_tick(esp as *const CPUState);
         // main.rs writes complete legacy PIC masks shortly before STI. Restore
         // registered PCI INTx lines once, after the system has actually entered
@@ -99,6 +100,13 @@ pub extern "C" fn timer_handler(esp: u32) -> u64 {
         }
         crate::drivers::shared_irq::maintenance_tick();
 
+        // Input hardware and pointer delivery must progress even when another
+        // CPU owns the global scheduler/syscall lock. BSP is the sole consumer.
+        { let _input = crate::observability::profile(4);
+        crate::drivers::usb::ohci::poll_input();
+        crate::drivers::usb::hid::repeat_tick();
+        crate::drivers::input::pointer_maintenance(); }
+
         // TaskManager and the process-wide kernel structures are shared by all
         // processors. Keep this first SMP version simple: only one CPU may be
         // inside the scheduler/syscall core at a time.
@@ -109,12 +117,13 @@ pub extern "C" fn timer_handler(esp: u32) -> u64 {
                 crate::multitasking::task::KERNEL_LOCK_CTX_BSP_TIMER,
             );
             crate::smp::service_network_wakes_locked();
+            crate::drivers::input::maintenance();
             TASK_MANAGER.wake_periodic_poll_waiters();
             TASK_MANAGER.wake_waiters(WaitReason::Input);
             if AUDIO_WAKE_PENDING.swap(false, core::sync::atomic::Ordering::AcqRel) {
                 TASK_MANAGER.wake_waiters(WaitReason::Audio);
             }
-            let mut selected = TASK_MANAGER.schedule(esp as *mut CPUState) as u32;
+            let mut selected = { let _schedule = crate::observability::profile(1); TASK_MANAGER.schedule(esp as *mut CPUState) as u32 };
             // AP timers are already live during late boot. Do not let them run
             // init against half-initialized PIC/PIT/VFS state. The first BSP
             // PIT context switch is the boot-complete barrier for SMP userspace.

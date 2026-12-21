@@ -15,7 +15,7 @@ use crate::flags::{FlagOp, Flags, WindowFlags};
 use crate::syscall::{self};
 
 pub use crate::syscall::{
-    MouseState, WindowInfo, WmEvent, EV_CLOSE, EV_FOCUS_IN, EV_FOCUS_OUT, EV_KEY_DOWN, EV_KEY_UP,
+    MouseState, WindowInfo, WmEvent, EV_TEXT, EV_INPUT_RESET, EV_CLOSE, EV_FOCUS_IN, EV_FOCUS_OUT, EV_KEY_DOWN, EV_KEY_UP,
     EV_MOUSE_DOWN, EV_MOUSE_LEAVE, EV_MOUSE_MOVE, EV_MOUSE_UP, EV_MOUSE_WHEEL, EV_NONE, EV_RESIZE,
 };
 

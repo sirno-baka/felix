@@ -80,7 +80,9 @@ impl From<sys::RawWindowInfo> for WindowInfo {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyEvent {
     pub scancode: u8,
-    pub ch: u8,
+    pub ch: u32,
+    pub keycode: u16,
+    pub repeat: bool,
     pub modifiers: u8,
 }
 
@@ -117,6 +119,8 @@ pub enum Event {
     MouseWheel { x: i32, y: i32, delta: i32 },
     MouseDown(MouseEvent),
     MouseUp(MouseEvent),
+    Text(char),
+    InputReset,
     KeyDown(KeyEvent),
     KeyUp(KeyEvent),
     Close,
@@ -534,14 +538,20 @@ impl Window {
                 }),
                 sys::EV_KEY_DOWN => Event::KeyDown(KeyEvent {
                     scancode: raw.a as u8,
-                    ch: raw.b as u8,
+                    ch: raw.b as u32,
+                    keycode: (raw.d & 0xffff) as u16,
+                    repeat: raw.d & (1 << 16) != 0,
                     modifiers: raw.c as u8,
                 }),
                 sys::EV_KEY_UP => Event::KeyUp(KeyEvent {
                     scancode: raw.a as u8,
-                    ch: raw.b as u8,
+                    ch: raw.b as u32,
+                    keycode: (raw.d & 0xffff) as u16,
+                    repeat: raw.d & (1 << 16) != 0,
                     modifiers: raw.c as u8,
                 }),
+                sys::EV_TEXT => Event::Text(char::from_u32(raw.a as u32).unwrap_or('\u{fffd}')),
+                sys::EV_INPUT_RESET => Event::InputReset,
                 sys::EV_CLOSE => Event::Close,
                 sys::EV_FOCUS_IN => Event::Focused(true),
                 sys::EV_FOCUS_OUT => Event::Focused(false),

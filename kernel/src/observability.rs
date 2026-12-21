@@ -267,6 +267,10 @@ fn fmt_trace_ring(
 
 impl fmt::Display for DebugSnapshot {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "profile (256 TSC cycles): timer sched lock syscall input wm cursor hotplug ap")?;
+        for cpu in 0..crate::smp::cpu_slot_count() {
+            if crate::smp::cpu_times(cpu).is_some() { writeln!(f, "cpu{} {:?}", cpu, profile_values(cpu))?; }
+        }
         writeln!(f, "latency counters (TSC cycles, wrapping totals):")?;
         let mut any_metrics = false;
         for cpu in 0..MAX_CPUS {
@@ -296,3 +300,62 @@ impl fmt::Display for DebugSnapshot {
         fmt_trace_ring(f, "socket/poll", &IO_TRACE)
     }
 }
+
+// Inclusive elapsed TSC measurements, in units of 256 cycles.
+pub const PROFILE_NAMES: [&str; 9] = ["timer", "schedule", "lockwait", "syscall", "input", "wm", "cursor", "hotplug", "ap_timer"];
+static PROFILE: [[AtomicU32; 9]; MAX_CPUS] = [const { [const { AtomicU32::new(0) }; 9] }; MAX_CPUS];
+pub struct ProfileScope { cpu: usize, kind: usize, start: u64 }
+fn profile_tsc() -> u64 {
+    let lo: u32; let hi: u32;
+    unsafe { asm!("rdtsc", out("eax") lo, out("edx") hi, options(nostack)); }
+    ((hi as u64) << 32) | lo as u64
+}
+pub fn profile(kind: usize) -> ProfileScope {
+    ProfileScope { cpu: crate::smp::current_cpu_index(), kind, start: profile_tsc() }
+}
+impl Drop for ProfileScope {
+    fn drop(&mut self) {
+        if self.cpu < MAX_CPUS && self.cpu == crate::smp::current_cpu_index() {
+            let elapsed = profile_tsc().wrapping_sub(self.start);
+            PROFILE[self.cpu][self.kind].fetch_add((elapsed >> 8) as u32, Ordering::Relaxed);
+        }
+    }
+}
+pub fn profile_values(cpu: usize) -> [u32; 9] {
+    core::array::from_fn(|i| PROFILE[cpu][i].load(Ordering::Relaxed))
+}
+
+// Aggregate syscall latency by ABI number. Last bucket catches out-of-range numbers.
+pub const SYSCALL_BUCKETS: usize = 1025;
+static SYSCALL_COUNTS: [AtomicU32; SYSCALL_BUCKETS] = [const { AtomicU32::new(0) }; SYSCALL_BUCKETS];
+static SYSCALL_TIME: [AtomicU32; SYSCALL_BUCKETS] = [const { AtomicU32::new(0) }; SYSCALL_BUCKETS];
+static SYSCALL_MAX: [AtomicU32; SYSCALL_BUCKETS] = [const { AtomicU32::new(0) }; SYSCALL_BUCKETS];
+pub struct SyscallProfile { number: usize, start: u64 }
+pub fn syscall_profile(number: u32) -> SyscallProfile {
+    SyscallProfile { number: (number as usize).min(SYSCALL_BUCKETS - 1), start: profile_tsc() }
+}
+impl Drop for SyscallProfile {
+    fn drop(&mut self) {
+        let elapsed = (profile_tsc().wrapping_sub(self.start) >> 8) as u32;
+        SYSCALL_TIME[self.number].fetch_add(elapsed, Ordering::Relaxed);
+        SYSCALL_MAX[self.number].fetch_max(elapsed, Ordering::Relaxed);
+        SYSCALL_COUNTS[self.number].fetch_add(1, Ordering::Relaxed);
+    }
+}
+pub fn syscall_values(n: usize) -> (u32, u32, u32) {
+    (SYSCALL_COUNTS[n].load(Ordering::Relaxed), SYSCALL_TIME[n].load(Ordering::Relaxed), SYSCALL_MAX[n].load(Ordering::Relaxed))
+}
+
+// SYS_WAIT diagnostics; accessed only while the global kernel lock is held.
+static WAIT_STATS: [[AtomicU32; 8]; crate::multitasking::task::MAX_TASKS as usize] = [const { [const { AtomicU32::new(0) }; 8] }; crate::multitasking::task::MAX_TASKS as usize];
+pub fn record_wait(slot: usize, pid: i32, target: i32, flags: u32, result: usize) {
+    let Some(row) = WAIT_STATS.get(slot) else { return };
+    if row[0].load(Ordering::Relaxed) != pid as u32 { for v in row { v.store(0, Ordering::Relaxed); } row[0].store(pid as u32, Ordering::Relaxed); }
+    row[1].fetch_add(1, Ordering::Relaxed);
+    row[2].store(target as u32, Ordering::Relaxed);
+    row[3].store(flags, Ordering::Relaxed);
+    row[4].store(result as u32, Ordering::Relaxed);
+    let bucket = if result == 0 { 5 } else if result as isize == -11 { 6 } else { 7 };
+    row[bucket].fetch_add(1, Ordering::Relaxed);
+}
+pub fn wait_stats(slot: usize) -> [u32; 8] { core::array::from_fn(|i| WAIT_STATS[slot][i].load(Ordering::Relaxed)) }

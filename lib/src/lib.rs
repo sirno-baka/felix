@@ -52,3 +52,5 @@ pub mod prelude {
     pub use alloc::string::String;
     pub use alloc::vec::Vec;
 }
+
+pub use popugos_input as input;

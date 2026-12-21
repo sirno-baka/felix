@@ -43,8 +43,8 @@ pub enum UiEvent {
     Down { x: i32, y: i32 },
     Move { x: i32, y: i32 },
     Up { x: i32, y: i32 },
-    KeyDown { scancode: u8, ch: u8, mods: u8 },
-    KeyUp { scancode: u8, ch: u8, mods: u8 },
+    KeyDown { scancode: u8, ch: u32, mods: u8 },
+    KeyUp { scancode: u8, ch: u32, mods: u8 },
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct WidgetId(usize);
@@ -673,14 +673,16 @@ impl Ui {
                 EV_MOUSE_DOWN => UiEvent::Down { x: raw.a, y: raw.b },
                 EV_MOUSE_UP => UiEvent::Up { x: raw.a, y: raw.b },
                 EV_MOUSE_MOVE => UiEvent::Move { x: raw.a, y: raw.b },
+                crate::wm::EV_TEXT => UiEvent::KeyDown { scancode: 0, ch: raw.a as u32, mods: 0 },
+                crate::wm::EV_INPUT_RESET => UiEvent::Up { x: -1, y: -1 },
                 EV_KEY_DOWN => UiEvent::KeyDown {
                     scancode: raw.a as u8,
-                    ch: raw.b as u8,
+                    ch: raw.b as u32,
                     mods: raw.c as u8,
                 },
                 EV_KEY_UP => UiEvent::KeyUp {
                     scancode: raw.a as u8,
-                    ch: raw.b as u8,
+                    ch: raw.b as u32,
                     mods: raw.c as u8,
                 },
                 _ => continue,

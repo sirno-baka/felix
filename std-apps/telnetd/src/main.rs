@@ -413,7 +413,7 @@ fn relay_session(mut stream: TcpStream) -> io::Result<()> {
 
         let mut status = 0i32;
         let waited = unsafe { waitpid(shell_pid, &mut status, WNOHANG) };
-        if waited == shell_pid as usize || waited == usize::MAX {
+        if waited == shell_pid as usize || (waited as isize) < 0 {
             // Drain output queued just before exit.
             loop {
                 let n = unsafe { fd_read(master, &mut pty_buf) };

@@ -68,7 +68,6 @@ def run(ram, cpus, image, require_selftest, runtime=False):
                 if all(marker in text for marker in (
                     'terminal: spawned /bin/bash pid=',
                     'telnetd: listening on', 'DHCP Configured',
-                    'exited status=0 /bin/rhai',
                 )):
                     break
                 time.sleep(.1)

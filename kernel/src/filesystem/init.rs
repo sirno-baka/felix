@@ -99,6 +99,7 @@ pub fn mount_device_at(source: &str, target: &str) -> bool {
 /// Fall back to probing real IDE disks (QEMU / local HDD) — no RAM copy.
 pub fn init_rootfs() -> bool {
     let devfs = Box::new(DevFS::new());
+    crate::drivers::input::register(&devfs);
     devfs.register_char("null", Box::new(NullDevice));
     devfs.register_char("zero", Box::new(ZeroDevice));
 

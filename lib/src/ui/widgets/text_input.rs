@@ -126,8 +126,8 @@ impl Widget for TextInput {
                 if scancode == SCAN_ENTER {
                     return EventResult::Submitted;
                 }
-                if ch >= 0x20 && ch < 0x7f && self.text.len() < self.max_len {
-                    self.text.push(ch as char);
+                if char::from_u32(ch).is_some_and(|c| !c.is_control()) && self.text.len() < self.max_len {
+                    self.text.push(char::from_u32(ch).unwrap());
                     self.dirty = true;
                     return EventResult::Changed;
                 }

@@ -211,11 +211,12 @@ impl Widget for TextInput {
                 if scancode == SCAN_ESC { return EventResult::Ignored; }
                 // A printable character is authoritative.  Navigation/editing
                 // scancodes are only considered for non-printable key events.
-                if ch >= 0x20 && ch < 0x7f && (self.text.len() < self.max_len || self.selection().is_some()) {
+                if char::from_u32(ch).is_some_and(|c| !c.is_control()) && (self.text.len() < self.max_len || self.selection().is_some()) {
                     self.delete_selection();
-                    if self.text.len() >= self.max_len { return EventResult::Consumed; }
-                    self.text.insert(self.cursor, ch as char);
-                    self.cursor += 1;
+                    let ch = char::from_u32(ch).unwrap();
+                    if self.text.len() + ch.len_utf8() > self.max_len { return EventResult::Consumed; }
+                    self.text.insert(self.cursor, ch);
+                    self.cursor += ch.len_utf8();
                     self.ensure_cursor_visible();
                     self.dirty = true;
                     return EventResult::Changed;

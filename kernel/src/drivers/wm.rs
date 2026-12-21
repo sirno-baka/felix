@@ -793,6 +793,7 @@ impl Compositor {
     /// the old/new cursor rectangles. If the framebuffer is momentarily owned
     /// elsewhere, retain the damage for the next compositor pass.
     fn redraw_cursor_transition(&mut self, old: DirtyRect) {
+        let _profile = crate::observability::profile(6);
         let dirty = old.union(self.cursor_rect());
         if let Some(mut guard) = FRAMEBUFFER.try_lock() {
             if let Some(fb) = guard.as_mut() {
@@ -1078,6 +1079,8 @@ impl Compositor {
     /// No full-screen clear and no whole-window replay: only the merged dirty
     /// rectangle is restored and only intersecting windows are redrawn.
     pub fn compose_dirty(&mut self) {
+        let _profile = crate::observability::profile(5);
+        publish_input_focus(self);
         let Some(dirty) = self.dirty.take() else {
             return;
         };
@@ -1644,6 +1647,10 @@ impl PendingInputQueue {
     }
 }
 
+static INPUT_EPOCH: AtomicU32 = AtomicU32::new(1);
+static INPUT_FOCUS: AtomicU32 = AtomicU32::new(0);
+static KEY_OWNERS: [AtomicU32; 256] = [const { AtomicU32::new(0) }; 256];
+
 static MOUSE_INPUT: PendingInputQueue = PendingInputQueue::new();
 static KEY_INPUT: PendingInputQueue = PendingInputQueue::new();
 
@@ -1789,6 +1796,7 @@ pub fn destroy_window(id: u32) -> bool {
         let id = id as u8;
         for slot in wm.windows.iter_mut() {
             if slot.as_ref().map(|w| w.id) == Some(id) {
+                for owner in &POINTER_OWNERS { let _ = owner.compare_exchange(id as u32 + 1, 0, Ordering::AcqRel, Ordering::Relaxed); }
                 let mut window = slot.take().unwrap();
                 let rect = window.rect();
                 released = window.shared.take().map(|shared| (window.owner_slot, shared));
@@ -2187,6 +2195,7 @@ fn drain_pending_input(wm: &mut Compositor) {
         dispatch_pending_locked(wm, movement);
     }
 
+    publish_input_focus(wm);
     while let Some(input) = KEY_INPUT.pop() {
         dispatch_pending_locked(wm, input);
     }
@@ -2762,4 +2771,92 @@ pub fn window_list(out: *mut WindowListItem, max: usize) -> usize {
 /// Legacy: treat as down (focus).
 pub fn on_mouse_click(x: i32, y: i32) {
     on_mouse_down(x, y);
+}
+
+
+pub fn input_epoch() -> u32 { INPUT_EPOCH.load(Ordering::Acquire) }
+
+fn publish_input_focus(wm: &mut Compositor) {
+    let focus = wm.windows.iter().flatten().find(|w| w.focused && w.visible).map_or(0, |w| w.id as u32 + 1);
+    if INPUT_FOCUS.swap(focus, Ordering::AcqRel) != focus {
+        INPUT_EPOCH.fetch_add(1, Ordering::AcqRel);
+        release_input_keys(wm);
+    }
+}
+fn release_input_keys(wm: &mut Compositor) {
+    for (code, owner) in KEY_OWNERS.iter().enumerate() {
+        let id = owner.swap(0, Ordering::AcqRel);
+        if id != 0 {
+            if let Some(w) = wm.find_mut((id - 1) as u8) {
+                w.events.push(WmEvent { kind: EV_KEY_UP, a: (code & 127) as i32, b: 0, c: 0, d: code as i32 });
+            }
+        }
+    }
+}
+pub fn reset_input() {
+    if !is_ready() { return; }
+    let mut wm = WM.lock();
+    drain_pending_input(&mut wm);
+    release_input_keys(&mut wm);
+    wm.drag = None; wm.mouse_capture = None;
+    for owner in &POINTER_OWNERS { owner.store(0, Ordering::Release); }
+    for w in wm.windows.iter_mut().flatten() {
+        w.events.push(WmEvent { kind: 13, a: 0, b: 0, c: 0, d: 0 });
+    }
+}
+/// Deliver a physical event and its independent text commit atomically.
+pub fn dispatch_input(epoch: u32, code: u32, action: u32, mods: u32, text: &[u8]) {
+    if !is_ready() || code >= 256 { return; }
+    let mut wm = WM.lock();
+    drain_pending_input(&mut wm);
+    publish_input_focus(&mut wm);
+    let owner = &KEY_OWNERS[code as usize];
+    if action == popugos_input::UP {
+        let id = owner.swap(0, Ordering::AcqRel);
+        if id != 0 {
+            if let Some(w) = wm.find_mut((id - 1) as u8) {
+                w.events.push(WmEvent { kind: EV_KEY_UP, a: (code & 127) as i32, b: 0, c: mods as i32, d: code as i32 });
+            }
+        }
+        return;
+    }
+    if epoch != input_epoch() { return; }
+    if let Some(w) = wm.windows.iter_mut().flatten().find(|w| w.focused && w.visible) {
+        owner.store(w.id as u32 + 1, Ordering::Release);
+        w.events.push(WmEvent { kind: EV_KEY_DOWN, a: (code & 127) as i32, b: 0, c: mods as i32,
+            d: code as i32 | if action == popugos_input::REPEAT { 1 << 16 } else { 0 } });
+        if let Ok(text) = core::str::from_utf8(text) {
+            for ch in text.chars().filter(|ch| !ch.is_control()) {
+                w.events.push(WmEvent { kind: 12, a: ch as i32, b: 0, c: mods as i32, d: 0 });
+            }
+        }
+    }
+}
+
+
+static POINTER_OWNERS: [AtomicU32; 5] = [const { AtomicU32::new(0) }; 5];
+/// Non-primary buttons retain their original recipient through release.
+pub fn on_mouse_button(x: i32, y: i32, button: u8, down: bool) {
+    if !(2..=5).contains(&button) || !is_ready() { return; }
+    let mut wm = WM.lock();
+    drain_pending_input(&mut wm);
+    let owner = &POINTER_OWNERS[button as usize - 1];
+    let target = if down {
+        let ids = wm.sorted_ids();
+        let mut target = None;
+        for id in ids.iter().rev().flatten() {
+            let Some(w) = wm.find(*id) else { continue; };
+            if w.visible && x >= w.x && y >= w.y && x < w.x + w.w as i32 && y < w.y + w.h as i32 {
+                if y >= w.y + w.title_height() as i32 { target = Some(*id); }
+                break;
+            }
+        }
+        owner.store(target.map_or(0, |id| id as u32 + 1), Ordering::Release); target
+    } else {
+        let id = owner.swap(0, Ordering::AcqRel); if id == 0 { None } else { Some((id - 1) as u8) }
+    };
+    if let Some(w) = target.and_then(|id| wm.find_mut(id)) {
+        w.events.push(WmEvent { kind: if down { EV_MOUSE_DOWN } else { EV_MOUSE_UP },
+            a: x - w.x, b: y - w.y - w.title_height() as i32, c: button as i32, d: 0 });
+    }
 }

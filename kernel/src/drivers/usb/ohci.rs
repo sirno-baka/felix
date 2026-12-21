@@ -252,6 +252,103 @@ unsafe impl Sync for BulkEp {}
 
 static BULK_EPS: Mutex<Vec<BulkEp>> = Mutex::new(Vec::new());
 
+/// Persistent interrupt-IN endpoints. An idle keyboard may NAK indefinitely;
+/// it must never make the CPU wait in the synchronous transfer helper.
+struct InputEp {
+    hc: Ohci, addr: u8, iface: u8, device: usize, protocol: u8,
+    descriptors: DmaBuffer, data: DmaBuffer,
+    ed: *mut Ed, td: *mut Td, dummy: *mut Td,
+    ed_phys: u32, td_phys: u32, dummy_phys: u32, len: usize,
+}
+unsafe impl Send for InputEp {}
+unsafe impl Sync for InputEp {}
+static INPUT_EPS: Mutex<Vec<InputEp>> = Mutex::new(Vec::new());
+
+impl Ohci {
+    pub fn input_endpoint(&self, addr: u8, iface: u8, ep: u8, mps: u16,
+        device: usize, protocol: u8) -> Result<(), &'static str> {
+        let len = if protocol == 1 { 8 } else { 3 };
+        if mps < len as u16 { return Err("HID boot endpoint too small"); }
+        let descriptors = dma_alloc_for("HID descriptors", core::mem::size_of::<InterruptDma>(),
+            core::mem::align_of::<InterruptDma>(), u32::MAX as u64).map_err(|_| "HID descriptor DMA")?;
+        let data = match dma_alloc_for("HID report", len, 16, u32::MAX as u64) {
+            Ok(data) => data, Err(_) => { let _ = dma_free(descriptors); return Err("HID report DMA"); }
+        };
+        let block = descriptors.as_mut_ptr() as *mut InterruptDma;
+        let (ed, td, dummy) = unsafe { (addr_of_mut!((*block).ed), addr_of_mut!((*block).td), addr_of_mut!((*block).dummy)) };
+        let ed_phys = descriptors.phys_of(ed.cast(), core::mem::size_of::<Ed>()).unwrap().0;
+        let td_phys = descriptors.phys_of(td.cast(), core::mem::size_of::<Td>()).unwrap().0;
+        let dummy_phys = descriptors.phys_of(dummy.cast(), core::mem::size_of::<Td>()).unwrap().0;
+        let mut eps = INPUT_EPS.lock();
+        let next = eps.iter().find(|e| e.hc.mmio == self.mmio).map_or(0, |e| e.ed_phys);
+        unsafe {
+            write_volatile(dummy, Td { flags: TD_CC_NOT_ACCESSED << TD_CC_SHIFT, cbp: 0, next_td: 0, be: 0 });
+            write_volatile(td, Td { flags: (TD_CC_NOT_ACCESSED << TD_CC_SHIFT) | TD_DP_IN | TD_T_DATA0 | TD_DI_NONE | TD_R,
+                cbp: data.phys.0, next_td: dummy_phys, be: data.phys.0 + len as u32 - 1 });
+            write_volatile(ed, Ed { flags: ed_flags(addr, ep, mps, ep0_ls(addr)), tail_td: dummy_phys, head_td: td_phys, next_ed: next });
+        }
+        eps.insert(0, InputEp { hc: *self, addr, iface, device, protocol, descriptors, data,
+            ed, td, dummy, ed_phys, td_phys, dummy_phys, len });
+        core::sync::atomic::fence(Ordering::SeqCst);
+        unsafe { for slot in &mut (*self.hcca).int_table { write_volatile(slot, ed_phys); } }
+        self.w32(HC_CONTROL, self.r32(HC_CONTROL) | CTRL_PLE);
+        Ok(())
+    }
+
+    pub fn remove_input_endpoint(&self, addr: u8, iface: u8) {
+        let mut eps = INPUT_EPS.lock();
+        for e in eps.iter().filter(|e| e.hc.mmio == self.mmio && e.addr == addr && e.iface == iface) {
+            unsafe { write_volatile(addr_of_mut!((*e.ed).flags), read_volatile(addr_of_mut!((*e.ed).flags)) | ED_SKIP); }
+        }
+        // The controller may already be walking this frame's periodic list.
+        // On a stuck controller retain DMA rather than free memory still owned
+        // by hardware; the skipped endpoint cannot deliver further input.
+        if self.wait_frames(2).is_err() { return; }
+        let mut removed = Vec::new();
+        let mut i = 0;
+        while i < eps.len() {
+            if eps[i].hc.mmio == self.mmio && eps[i].addr == addr && eps[i].iface == iface { removed.push(eps.remove(i)); }
+            else { i += 1; }
+        }
+        let mut next = 0;
+        for e in eps.iter().rev().filter(|e| e.hc.mmio == self.mmio) {
+            unsafe { write_volatile(addr_of_mut!((*e.ed).next_ed), next); } next = e.ed_phys;
+        }
+        unsafe { for slot in &mut (*self.hcca).int_table { write_volatile(slot, next); } }
+        if self.wait_frames(2).is_err() { return; }
+        for e in removed { let _ = dma_free(e.data); let _ = dma_free(e.descriptors); }
+    }
+}
+
+pub fn poll_input() {
+    let Some(mut eps) = INPUT_EPS.try_lock() else { return; };
+    for e in eps.iter_mut() {
+        let flags = unsafe { read_volatile(addr_of_mut!((*e.td).flags)) };
+        let cc = flags >> TD_CC_SHIFT;
+        if cc == TD_CC_NOT_ACCESSED { continue; }
+        core::sync::atomic::fence(Ordering::Acquire);
+        let mut report = [0u8; 8];
+        let cbp = unsafe { read_volatile(addr_of_mut!((*e.td).cbp)) };
+        let len = if cbp == 0 { e.len } else { cbp.saturating_sub(e.data.phys.0).min(e.len as u32) as usize };
+        if cc == 0 || cc == 9 {
+            unsafe { core::ptr::copy_nonoverlapping(e.data.as_mut_ptr(), report.as_mut_ptr(), len); }
+            super::hid::report(e.device, e.protocol, &report[..len]);
+        } else { super::hid::reset(e.device); }
+        // Append a fresh TD at the old dummy tail; preserve the ED toggle carry.
+        unsafe {
+            write_volatile(e.dummy, Td { flags: (TD_CC_NOT_ACCESSED << TD_CC_SHIFT) | TD_DP_IN | TD_DI_NONE | TD_R,
+                cbp: e.data.phys.0, next_td: e.td_phys, be: e.data.phys.0 + e.len as u32 - 1 });
+            write_volatile(e.td, Td { flags: TD_CC_NOT_ACCESSED << TD_CC_SHIFT, cbp: 0, next_td: 0, be: 0 });
+            let carry = read_volatile(addr_of_mut!((*e.ed).head_td)) & 2;
+            write_volatile(addr_of_mut!((*e.ed).head_td), e.dummy_phys | carry);
+            core::sync::atomic::fence(Ordering::Release);
+            write_volatile(addr_of_mut!((*e.ed).tail_td), e.td_phys);
+        }
+        core::mem::swap(&mut e.td, &mut e.dummy);
+        core::mem::swap(&mut e.td_phys, &mut e.dummy_phys);
+    }
+}
+
 const FI_DEFAULT: u32 = 0x2EDF;
 const FSMPS_DEFAULT: u32 = 0x2778;
 const PERIODIC_START: u32 = 0x2A2F;
@@ -1106,6 +1203,7 @@ impl Ohci {
             .checked_add((n as u32).saturating_sub(1))
             .ok_or("OHCI: interrupt DMA range overflow")?;
         let data1 = toggle_of(addr, ep);
+        let saved_periodic = unsafe { (*self.hcca).int_table };
         unsafe {
             *dummy = Td {
                 flags: TD_CC_NOT_ACCESSED << TD_CC_SHIFT,
@@ -1127,7 +1225,7 @@ impl Ohci {
                 flags: ed_flags(addr, ep, mps.max(1), ls),
                 tail_td: dummy_phys,
                 head_td: td_phys,
-                next_ed: 0,
+                next_ed: saved_periodic[0],
             };
             let hcca = &mut *self.hcca;
             for slot in hcca.int_table.iter_mut() {
@@ -1153,7 +1251,7 @@ impl Ohci {
         }
         unsafe {
             (*ed).flags |= ED_SKIP;
-            (*self.hcca).int_table = [0; 32];
+            (*self.hcca).int_table = saved_periodic;
         }
         if !ok {
             let _ = dma_free(data_dma);

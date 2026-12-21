@@ -4,6 +4,7 @@
 //! not provide. Filesystem, networking, time, threads, and ordinary I/O should
 //! use `std`/Tokio directly.
 
+pub mod input;
 pub mod window;
 
 pub use window::{

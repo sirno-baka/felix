@@ -2,14 +2,11 @@
 mod allocator;
 mod hls;
 mod mpegts;
-mod time;
 mod twitch;
 mod video;
 
-#[cfg(target_os = "popugos")]
-use getrandom::register_custom_getrandom;
 use reqwest::{Client, Url};
-use rustls::{ClientConfig, RootCertStore};
+use native_tls::{Protocol, TlsConnector};
 use std::error::Error;
 use std::io::{self, BufRead};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,57 +16,27 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use video::VideoChunk;
 
-#[cfg(target_os = "popugos")]
-const SYS_GETRANDOM: u32 = 355;
 
-#[cfg(target_os = "popugos")]
-fn popugos_getrandom(dest: &mut [u8]) -> Result<(), getrandom::Error> {
-    let mut offset = 0usize;
-    while offset < dest.len() {
-        let ret: i32;
-        unsafe {
-            core::arch::asm!(
-                "int 0x80",
-                inlateout("eax") SYS_GETRANDOM => ret,
-                in("ebx") dest.as_mut_ptr().add(offset),
-                in("ecx") dest.len() - offset,
-                in("edx") 0u32,
-                options(nostack, preserves_flags)
-            );
+
+
+fn tls_config(fragment: Option<usize>) -> Result<TlsConnector, Box<dyn Error>> {
+    let mut builder = TlsConnector::builder();
+    builder.min_protocol_version(Some(Protocol::Tlsv12));
+    if let Some(size) = fragment {
+        if !(512..=16384).contains(&size) {
+            return Err("TLS fragment must be 512..=16384 bytes".into());
         }
-        if ret <= 0 {
-            return Err(getrandom::Error::UNSUPPORTED);
-        }
-        offset += ret as usize;
+        #[cfg(target_os = "popugos")]
+        builder.max_send_fragment(size as u16);
+        #[cfg(not(target_os = "popugos"))]
+        return Err("TLS fragment control is available only on PopugOS".into());
     }
-    Ok(())
-}
-
-#[cfg(target_os = "popugos")]
-register_custom_getrandom!(popugos_getrandom);
-
-fn tls_config(
-    time_provider: Arc<dyn rustls::time_provider::TimeProvider>,
-) -> Result<ClientConfig, Box<dyn Error>> {
-    let mut roots = RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let provider = std::sync::Arc::new(rustls_rustcrypto::provider());
-    let mut config = ClientConfig::builder_with_details(provider, time_provider)
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    // The signed Twitch media-playlist URL makes a much larger HTTP request
-    // than the GQL and usher requests. Small TLS records avoid relying on IP
-    // fragmentation and work around short-frame/DMA issues on legacy NICs.
-    config.max_fragment_size = Some(512);
-    Ok(config)
+    Ok(builder.build()?)
 }
 
 fn client() -> Result<Client, Box<dyn Error>> {
-    let resolved_time = time::resolve();
     Ok(Client::builder()
-        .use_preconfigured_tls(tls_config(resolved_time.provider)?)
+        .use_preconfigured_tls(tls_config(if cfg!(target_os = "popugos") { Some(512) } else { None })?)
         // Felix/smoltcp gives every TCP socket two 64 KiB buffers and polls
         // every live socket frequently. Reqwest otherwise keeps idle HTTP/1
         // connections for 90 seconds with no per-host pool limit, which is far

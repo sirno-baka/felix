@@ -133,7 +133,7 @@ impl DevFS {
 impl Filesystem for DevFS {
     fn resolve_path(&self, path: &str) -> Option<u32> {
         // `/sda`, `sda`, `/dev/sda` → имя узла `sda`
-        let clean_name = path.rsplit('/').find(|s| !s.is_empty()).unwrap_or(path);
+        let clean_name = path.trim_matches('/').strip_prefix("dev/").unwrap_or(path.trim_matches('/'));
         if clean_name.is_empty() || clean_name == "dev" {
             return None;
         }
@@ -180,12 +180,16 @@ impl Filesystem for DevFS {
     fn list_directory_entries(&self, path: &str) -> Option<Vec<DirEntry>> {
         // Каталог только корень DevFS (`/`, `/dev`). Узел `/dev/sda` — файл устройства.
         let rest = path.trim_matches('/');
+        if rest == "input" || rest == "dev/input" {
+            return Some(DEVICES.get().lock().iter().filter_map(|d| d.name.strip_prefix("input/").map(|name| DirEntry { inode: d.inode, name: name.into(), file_type: 4, size: 0 })).collect());
+        }
         if !rest.is_empty() && rest != "." && rest != "dev" {
             return None;
         }
         let devices = DEVICES.get().lock();
         let mut entries: Vec<DirEntry> = devices
             .iter()
+            .filter(|d| !d.name.contains('/'))
             .map(|d| DirEntry {
                 inode: d.inode,
                 name: d.name.clone(),
@@ -197,6 +201,7 @@ impl Filesystem for DevFS {
                 size: 0,
             })
             .collect();
+        entries.push(DirEntry { inode: 0x00ff_fffd, name: "input".into(), file_type: 2, size: 0 });
         entries.push(DirEntry {
             inode: TTY_INODE,
             name: "tty".into(),
@@ -231,7 +236,7 @@ impl Filesystem for DevFS {
 
     fn metadata(&self, path: &str) -> Option<Metadata> {
         let clean = path.trim_matches('/');
-        if clean.is_empty() || clean == "." || clean == "dev" {
+        if clean.is_empty() || clean == "." || clean == "dev" || clean == "input" || clean == "dev/input" {
             return Some(Metadata {
                 inode: 0,
                 mode: 0o040755,
@@ -240,7 +245,7 @@ impl Filesystem for DevFS {
                 ..Metadata::default()
             });
         }
-        let name = clean.rsplit('/').next()?;
+        let name = clean.strip_prefix("dev/").unwrap_or(clean);
         if name == "tty" {
             return Some(Metadata {
                 inode: TTY_INODE,

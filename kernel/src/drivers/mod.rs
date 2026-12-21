@@ -1,3 +1,4 @@
+pub mod input;
 pub(crate) mod ati_m6;
 pub mod audio;
 pub mod framebuffer;

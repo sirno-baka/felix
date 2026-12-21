@@ -302,3 +302,6 @@ pub unsafe fn wm_poll(id: u32, out: *mut RawWmEvent, max: usize) -> usize {
 
 #[cfg(not(target_os = "popugos"))]
 pub unsafe fn wm_poll(_id: u32, _out: *mut RawWmEvent, _max: usize) -> usize { 0 }
+
+pub const EV_TEXT: u32 = 12;
+pub const EV_INPUT_RESET: u32 = 13;

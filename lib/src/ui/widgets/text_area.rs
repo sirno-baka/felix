@@ -518,7 +518,7 @@ impl Widget for TextArea {
                             self.dirty = true;
                         }
                     }
-                    _ if ch >= 0x20 && ch < 0x7f => self.insert_char(ch as char),
+                    _ if char::from_u32(ch).is_some_and(|c| !c.is_control()) => self.insert_char(char::from_u32(ch).unwrap()),
                     _ => return EventResult::Consumed,
                 }
                 EventResult::Changed

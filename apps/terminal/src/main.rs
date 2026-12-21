@@ -59,18 +59,9 @@ fn draw(win: &mut Window, term: &Terminal) {
 }
 
 fn key_bytes(scancode: u8, ch: u8, mods: u8) -> ([u8; 8], usize) {
-    let ctrl = (mods & 2) != 0;
-
-    if ctrl {
-        let lower = if ch.is_ascii_uppercase() { ch + 32 } else { ch };
-        if lower >= b'a' && lower <= b'z' {
-            return ([lower - b'a' + 1, 0, 0, 0, 0, 0, 0, 0], 1);
-        }
-        if scancode == SCAN_C {
-            return ([0x03, 0, 0, 0, 0, 0, 0, 0], 1);
-        }
-        if scancode == SCAN_Z {
-            return ([0x1a, 0, 0, 0, 0, 0, 0, 0], 1);
+    if mods & 2 != 0 {
+        if let Some(b) = libfelix::input::control_byte(scancode as u32) {
+            return ([b, 0, 0, 0, 0, 0, 0, 0], 1);
         }
     }
 
@@ -184,6 +175,13 @@ pub extern "C" fn main() -> i32 {
                 term.resize(cols, rows);
                 update_pty_size(master, &win, cols, rows);
                 dirty = true;
+                continue;
+            }
+            if e.kind == libfelix::wm::EV_TEXT {
+                if let Some(ch) = char::from_u32(e.a as u32) {
+                    let mut buf = [0; 4]; let text = ch.encode_utf8(&mut buf);
+                    unsafe { let _ = write(master, text.as_ptr(), text.len()); }
+                }
                 continue;
             }
             if e.kind != EV_KEY_DOWN {

@@ -579,6 +579,7 @@ impl Task {
         self.state = TaskState::Stopped;
     }
     pub fn mark_zombie(&mut self) {
+        crate::drivers::input::revoke(self.pid);
         self.running = false;
         self.state = TaskState::Zombie;
     }
@@ -871,6 +872,7 @@ impl TaskManager {
         task.parent = 0;
         task.cwd = "/".to_string();
         task.tty_id = -1;
+        crate::smp::reset_task_ticks(free_slot as usize);
         self.tasks[free_slot as usize] = Some(task);
         self.task_count += 1;
     }
@@ -975,8 +977,11 @@ impl TaskManager {
             }
             if self.current_task > 0 {
                 TASK_OWNER[self.current_task as usize].store(-1, Ordering::Release);
-                self.wake_waiters(WaitReason::Child);
-                self.wake_waiters(WaitReason::Thread);
+                // Reaping can only succeed after the exiting task releases CPU ownership.
+                let (zombie, exited) = self.tasks[self.current_task as usize].as_ref()
+                    .map(|t| (t.zombie, t.thread_exited)).unwrap_or((false, false));
+                if zombie { self.wake_waiters(WaitReason::Child); }
+                if exited { self.wake_waiters(WaitReason::Thread); }
             }
         }
 
@@ -1179,8 +1184,9 @@ impl TaskManager {
                 task.state = TaskState::Runnable;
             }
             TASK_OWNER[previous as usize].store(-1, Ordering::Release);
-            self.wake_waiters(WaitReason::Child);
-            self.wake_waiters(WaitReason::Thread);
+            let (zombie, exited) = (task.zombie, task.thread_exited);
+            if zombie { self.wake_waiters(WaitReason::Child); }
+            if exited { self.wake_waiters(WaitReason::Thread); }
         }
 
         crate::smp::trace_scheduler(5);
@@ -1562,6 +1568,7 @@ fn idle() {
         // USB + PCMCIA hotplug are intentionally polled from task context.
         // OHCI transfers themselves run with interrupts temporarily disabled on
         // the Sony C1M so the PIT scheduler cannot preempt old M5237 hardware.
+        let _profile = crate::observability::profile(7);
         crate::drivers::usb::poll_events();
         crate::drivers::pcmcia::poll_hotplug();
     }

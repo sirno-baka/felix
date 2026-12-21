@@ -1,4 +1,4 @@
-// Canonical Felix userspace ABI. Installed by popugos-sdk; do not duplicate.
+// Canonical Felix userspace ABI. Exported to the SDK.
 
 
 pub const SYS_EXIT_GROUP: u32 = 252;

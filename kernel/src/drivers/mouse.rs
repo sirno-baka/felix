@@ -258,7 +258,6 @@ pub extern "C" fn mouse_handler() {
     }
     // If not AUX, leave byte for keyboard (shouldn't happen on IRQ12)
     if status & STATUS_AUX == 0 {
-        let _ = inb(PS2_DATA);
         PICS.end_interrupt(MOUSE_INT);
         return;
     }
@@ -307,6 +306,15 @@ fn process_packet() {
     dy = -dy;
 
     let buttons = b0 & 0x07;
+    let nibble = (b3 & 0x0f) as i8;
+    let wheel = if PACKET_LEN.load(Ordering::Relaxed) == 4 {
+        (if nibble & 8 != 0 { nibble | !0x0f } else { nibble }) as i32
+    } else { 0 };
+    super::input::pointer(1, dx, dy, wheel, buttons as u32);
+}
+
+/// Apply interpreted motion in the input bottom half, never in IRQ12.
+pub fn apply_motion(dx: i32, dy: i32, wheel: i32, buttons: u8) {
     let prev = BUTTONS.swap(buttons, Ordering::Relaxed);
     PREV_BUTTONS.store(prev, Ordering::Relaxed);
 
@@ -337,25 +345,16 @@ fn process_packet() {
         } else if (buttons & 1) == 0 && (prev & 1) != 0 {
             crate::drivers::wm::on_mouse_up(x, y);
         }
-        if (buttons & 2) != 0 && (prev & 2) == 0 {
-            crate::drivers::wm::on_mouse_right_down(x, y);
-        } else if (buttons & 2) == 0 && (prev & 2) != 0 {
-            crate::drivers::wm::on_mouse_right_up(x, y);
+        for bit in 1..5 {
+            let mask = 1 << bit;
+            if (buttons ^ prev) & mask != 0 {
+                crate::drivers::wm::on_mouse_button(x, y, bit + 1, buttons & mask != 0);
+            }
         }
         if dx != 0 || dy != 0 {
             crate::drivers::wm::on_mouse_move(x, y);
         }
-        if PACKET_LEN.load(Ordering::Relaxed) == 4 {
-            let nibble = (b3 & 0x0F) as i8;
-            let wheel = if nibble & 0x08 != 0 {
-                nibble | !0x0F
-            } else {
-                nibble
-            };
-            if wheel != 0 {
-                crate::drivers::wm::on_mouse_wheel(x, y, wheel as i32);
-            }
-        }
+        if wheel != 0 { crate::drivers::wm::on_mouse_wheel(x, y, wheel); }
 
         // Cursor pixels are owned by the WM compositor. IRQ12 never writes
         // directly to the framebuffer; on_mouse_move() invalidates old/new

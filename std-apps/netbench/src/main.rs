@@ -1,5 +1,4 @@
-use getrandom::register_custom_getrandom;
-use rustls::{ClientConfig, RootCertStore};
+use native_tls::{Protocol, TlsConnector};
 use std::collections::BTreeSet;
 use std::error::Error;
 use std::net::ToSocketAddrs;
@@ -7,8 +6,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-#[cfg(target_os = "popugos")]
-const SYS_GETRANDOM: u32 = 355;
 #[cfg(target_os = "popugos")]
 const SYS_CLOCK_GETTIME: u32 = 265;
 static WORKERS_STARTED: AtomicUsize = AtomicUsize::new(0);
@@ -59,35 +56,7 @@ macro_rules! bench_log {
     }};
 }
 
-#[cfg(target_os = "popugos")]
-fn popugos_getrandom(dest: &mut [u8]) -> Result<(), getrandom::Error> {
-    let mut offset = 0usize;
-    while offset < dest.len() {
-        let ret: i32;
-        unsafe {
-            core::arch::asm!(
-                "int 0x80",
-                inlateout("eax") SYS_GETRANDOM => ret,
-                in("ebx") dest.as_mut_ptr().add(offset),
-                in("ecx") dest.len() - offset,
-                in("edx") 0u32,
-                options(nostack, preserves_flags)
-            );
-        }
-        if ret <= 0 {
-            return Err(getrandom::Error::UNSUPPORTED);
-        }
-        offset += ret as usize;
-    }
-    Ok(())
-}
 
-#[cfg(not(target_os = "popugos"))]
-fn popugos_getrandom(_dest: &mut [u8]) -> Result<(), getrandom::Error> {
-    Err(getrandom::Error::UNSUPPORTED)
-}
-
-register_custom_getrandom!(popugos_getrandom);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BodyMode {
@@ -199,7 +168,7 @@ OPTIONS:\n\
   --connect-ms N          Connect timeout [10000]\n\
   --read-ms N             Read timeout [10000]\n\
   --timeout-ms N          Whole request timeout [30000]\n\
-  --tls-fragment N        rustls max_fragment_size; 0 = default\n\
+  --tls-fragment N        OpenSSL max send fragment; 0 = default\n\
   --limit BYTES           In chunks mode stop after at least this many body bytes\n\
   --chunk-log N           In chunks mode print every Nth received chunk [0=off]\n\
   --chunk-delay-ms N      Sleep after every received chunk [0]\n\
@@ -322,19 +291,19 @@ fn parse_args() -> Result<Option<Config>, String> {
     Ok(Some(cfg))
 }
 
-fn tls_config(fragment: Option<usize>) -> Result<ClientConfig, Box<dyn Error>> {
-    let mut roots = RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-
-    let provider = Arc::new(rustls_rustcrypto::provider());
-    let mut config = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    config.max_fragment_size = fragment;
-    Ok(config)
+fn tls_config(fragment: Option<usize>) -> Result<TlsConnector, Box<dyn Error>> {
+    let mut builder = TlsConnector::builder();
+    builder.min_protocol_version(Some(Protocol::Tlsv12));
+    if let Some(size) = fragment {
+        if !(512..=16384).contains(&size) {
+            return Err("TLS fragment must be 512..=16384 bytes".into());
+        }
+        #[cfg(target_os = "popugos")]
+        builder.max_send_fragment(size as u16);
+        #[cfg(not(target_os = "popugos"))]
+        return Err("TLS fragment control is available only on PopugOS".into());
+    }
+    Ok(builder.build()?)
 }
 
 fn make_client(cfg: &Config) -> Result<reqwest::Client, Box<dyn Error>> {
@@ -390,7 +359,7 @@ async fn one_request(
             let end_thread = format!("{:?}", std::thread::current().id());
             bench_log!(
                 origin,
-                "[req #{id:03}] send ERROR after={total_ms}ms tid={start_thread}->{end_thread}: {error}"
+                "[req #{id:03}] send ERROR after={total_ms}ms tid={start_thread}->{end_thread}: {error:?}"
             );
             return RequestStat {
                 id,
@@ -707,12 +676,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     let client = make_client(&cfg)?;
     let cfg = Arc::new(cfg);
 
-    if cfg.threads == 1 {
+    let stats = if cfg.threads == 1 {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_io()
             .enable_time()
             .build()?;
-        runtime.block_on(run(origin, cfg, client));
+        runtime.block_on(run(origin, cfg, client))
     } else {
         WORKERS_STARTED.store(0, Ordering::Release);
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -735,7 +704,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             .enable_io()
             .enable_time()
             .build()?;
-        runtime.block_on(run(origin, cfg, client));
+        runtime.block_on(run(origin, cfg, client))
+    };
+    if stats.iter().any(|stat| !stat.ok) {
+        return Err("one or more benchmark requests failed".into());
     }
 
     Ok(())

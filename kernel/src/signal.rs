@@ -199,6 +199,7 @@ pub fn force_kill(slot: i8, sig: u32) -> bool {
         (leader, dead_pid)
     };
     unsafe {
+        crate::drivers::input::revoke(dead_pid);
         TASK_MANAGER.reparent_children_of(dead_pid);
         TASK_MANAGER.wake_waiters(crate::multitasking::task::WaitReason::Child);
         TASK_MANAGER.wake_waiters(crate::multitasking::task::WaitReason::Thread);

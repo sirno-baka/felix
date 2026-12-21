@@ -66,6 +66,12 @@ fn run() -> Result<(), WindowError> {
         task_buttons.push(button);
     }
 
+    let language = ui.toolbar_button(root, "EN");
+    if let Some(node) = ui.node_of(language) {
+        ui.style(node, |s| { s.flex_shrink = 0.0; s.size.width = Dimension::length(48.0); });
+    }
+    ui.on_click(language, |_| { let _ = popugos::input::command(popugos::input::NEXT_LAYOUT, 0); });
+
     let slots = Rc::new(RefCell::new([None::<u32>; MAX_TASK_BUTTONS]));
     for (index, &button) in task_buttons.iter().enumerate() {
         let slots = slots.clone();
@@ -104,6 +110,11 @@ fn run() -> Result<(), WindowError> {
 
         if last_refresh.elapsed() >= Duration::from_millis(250) {
             refresh_tasks(&mut ui, &buttons, &slots, panel_id);
+            if let Ok(status) = popugos::input::status() {
+                if let Some(button) = ui.widget_mut::<ToolbarButton>(language) {
+                    button.set_label(if status.layout == 0 { "EN" } else { "RU" });
+                }
+            }
             last_refresh = Instant::now();
         }
 
